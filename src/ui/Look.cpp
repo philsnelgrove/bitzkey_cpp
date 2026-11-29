@@ -162,7 +162,7 @@ Chip chip_of(int radius, int ring_width) {
 
 }  // namespace
 
-Surface bitzkey_layer(Dna dna, int radius, int ring_width, bool alive) {
+Surface bitzkey_layer(Dna dna, int radius, int ring_width, bool alive, int light) {
     // A poker chip, lit from the top left: its edge in the ring's colour with lighter inserts, its face the social
     // background's (or the dot's, too small for an icon) carrying the species icon in the dot's, a shine on the top
     // left and a soft shadow below to the right.
@@ -181,7 +181,10 @@ Surface bitzkey_layer(Dna dna, int radius, int ring_width, bool alive) {
     const Color face = icon ? social : dot, insert = mixed(ring, {255, 255, 255}, 0.55);
     const double centre = reach + 0.5, outer = chip.outer;
     SDL_LockSurface(target);
-    for (int y = 0; y < target->h; ++y) {  // the shadow, darkest at its middle and fading out to its edge
+    // Lit from the top left, or from the way the sun lies; in the sun, the world casts its shadow.
+    const double way = light < 0 ? -0.75 * std::numbers::pi : light * 2 * std::numbers::pi / LIGHT_WAYS;
+    const double light_x = std::cos(way), light_y = std::sin(way);
+    for (int y = 0; y < target->h && light < 0; ++y) {  // the shadow, darkest at its middle and fading out to its edge
         for (int x = 0; x < target->w; ++x) {
             const double off = std::hypot((x + 0.5 - centre - shadow_x) / shadow_w, (y + 0.5 - centre - shadow_y) / shadow_h);
             if (off < 1) paint(target, x, y, {0, 0, 0, 255}, (alive ? 0.42 : 0.2) * (1 - off * off) * (1 - off * off));
@@ -198,9 +201,9 @@ Surface bitzkey_layer(Dna dna, int radius, int ring_width, bool alive) {
                 colour = turn - std::floor(turn) < 0.4 && outer >= 5 ? insert : ring;
             }
             if (std::abs(distance - chip.face) < 0.7 && outer >= 5) colour = scaled(colour, 0.7);  // the groove round the face
-            const double light = (-dx - dy) / (outer * std::numbers::sqrt2);  // toward the top left
+            const double lit = (dx * light_x + dy * light_y) / outer;  // toward the light
             const double rim = std::clamp((distance - (outer - 1.5)) / 1.5, 0.0, 1.0);
-            paint(target, x, y, scaled(colour, (1 + 0.2 * light) * (1 - 0.25 * rim)), coverage);
+            paint(target, x, y, scaled(colour, (1 + 0.2 * lit) * (1 - 0.25 * rim)), coverage);
         }
     }
     SDL_UnlockSurface(target);
@@ -214,11 +217,13 @@ Surface bitzkey_layer(Dna dna, int radius, int ring_width, bool alive) {
         draw_icon(canvas, species, reach, reach, half, dot);
     }
     SDL_LockSurface(target);
-    const double shine_x = centre - outer * 0.35, shine_y = centre - outer * 0.42, shine = outer * 0.5;
+    const double shine_x = centre + outer * 0.5 * light_x, shine_y = centre + outer * 0.55 * light_y, shine = outer * 0.5;
     for (int y = 0; y < target->h; ++y) {  // the shine, only on the chip
         for (int x = 0; x < target->w; ++x) {
             const double distance = std::hypot(x + 0.5 - centre, y + 0.5 - centre);
-            const double off = std::hypot((x + 0.5 - shine_x) / 1.25, y + 0.5 - shine_y) / shine;
+            const double along = (x + 0.5 - shine_x) * light_x + (y + 0.5 - shine_y) * light_y;
+            const double across = -(x + 0.5 - shine_x) * light_y + (y + 0.5 - shine_y) * light_x;
+            const double off = std::hypot(along, across / 1.25) / shine;  // wider across the light than along it
             if (off < 1) {
                 paint(target, x, y, {255, 255, 255, 255},
                       (alive ? 0.42 : 0.15) * (1 - off * off) * std::clamp(outer - 0.5 - distance, 0.0, 1.0));
@@ -235,10 +240,10 @@ Surface bitzkey_layer(Dna dna, int radius, int ring_width, bool alive) {
     return layer;
 }
 
-void draw_bitzkey(Canvas& canvas, Dna dna, int x, int y, int radius, int ring_width, bool alive, double opacity) {
+void draw_bitzkey(Canvas& canvas, Dna dna, int x, int y, int radius, int ring_width, bool alive, double opacity, int light) {
     if (opacity <= 0) return;
     // Each look drawn once and kept (see LOOKS_KEPT): far fewer than a world's genomes, which nearly all differ.
-    using Key = std::tuple<std::uint64_t, int, int, bool>;
+    using Key = std::tuple<std::uint64_t, int, int, bool, int>;
     struct Kept {
         Surface layer;
         std::list<Key>::iterator used;  // its place in the order last drawn
@@ -250,7 +255,7 @@ void draw_bitzkey(Canvas& canvas, Dna dna, int x, int y, int radius, int ring_wi
         const Color colour = to_color(color_from_word(word));
         for (const int channel : {colour.r, colour.g, colour.b}) look = look << 5 | static_cast<std::uint64_t>(channel / LOOK_SHADES);
     }
-    const Key key{look, radius, ring_width, alive};
+    const Key key{look, radius, ring_width, alive, light};
     auto found = kept.find(key);
     if (found != kept.end()) {
         order.splice(order.begin(), order, found->second.used);
@@ -260,7 +265,7 @@ void draw_bitzkey(Canvas& canvas, Dna dna, int x, int y, int radius, int ring_wi
             order.pop_back();
         }
         order.push_front(key);
-        found = kept.emplace(key, Kept{bitzkey_layer(dna, radius, ring_width, alive), order.begin()}).first;
+        found = kept.emplace(key, Kept{bitzkey_layer(dna, radius, ring_width, alive, light), order.begin()}).first;
     }
     SDL_Surface* layer = found->second.layer.get();
     const int reach = layer->w / 2;
@@ -660,6 +665,94 @@ SDL_Surface* prop_sprite(Prop prop, int size, int frame) {
 void draw_prop(Canvas& canvas, Prop prop, int cx, int cy, int size, int frame) {
     const int side = std::max(4, size);
     canvas.blit(prop_sprite(prop, side, frame), cx - side / 2, cy - side / 2);
+}
+
+std::vector<std::pair<double, double>> ring_places(const std::vector<int>& reaches, int gap) {
+    std::vector<std::pair<double, double>> places(reaches.size(), {0.0, 0.0});
+    const double whole = 2 * std::numbers::pi;
+    const auto width = [&](std::size_t index, double radius) {  // the angle one takes on a ring of that radius
+        return 2 * std::asin(std::min(1.0, (reaches[index] + gap / 2.0) / radius));
+    };
+    std::size_t next = 1;
+    double inner = reaches.empty() ? 0.0 : reaches[0];  // the edge of those placed so far
+    while (next < reaches.size()) {
+        const double radius = inner + gap + reaches[next];  // this ring's centres, the largest left just clear
+        double used = 0;
+        std::size_t end = next;
+        while (end < reaches.size()) {
+            const double need = width(end, radius);
+            if (end > next && used + need > whole + 1e-9) break;
+            used += need;
+            ++end;
+        }
+        const double spare = std::max(0.0, whole - used) / static_cast<double>(end - next);  // spread evenly round it
+        double at = -std::numbers::pi / 2;  // from the top, clockwise
+        for (std::size_t index = next; index < end; ++index) {
+            const double need = width(index, radius);
+            const double middle = at + need / 2;
+            places[index] = {radius * std::cos(middle), radius * std::sin(middle)};
+            at += need + spare;
+        }
+        inner = radius + reaches[next];
+        next = end;
+    }
+    return places;
+}
+
+void draw_rock(Canvas& canvas, int cx, int cy, int size, int variant) {
+    const double s = size, lean = (variant % 3 - 1) * 0.06;
+    const auto at = [&](double x, double y) { return std::pair{cx + static_cast<int>(std::lround((x + lean * (0.5 - y)) * s)), cy + static_cast<int>(std::lround(y * s))}; };
+    canvas.polygon({at(-0.48, 0.5), at(-0.34, 0.02), at(-0.06, -0.38), at(0.22, -0.2), at(0.42, 0.12), at(0.48, 0.5)}, Color{112, 102, 92});
+    canvas.polygon({at(-0.34, 0.02), at(-0.06, -0.38), at(0.0, 0.1), at(-0.3, 0.42)}, Color{168, 156, 140});  // its lit face
+    canvas.polygon({at(0.22, -0.2), at(0.42, 0.12), at(0.48, 0.5), at(0.2, 0.5)}, Color{78, 70, 64});  // its shaded face
+}
+
+void draw_bush(Canvas& canvas, int cx, int cy, int size, int variant) {
+    const double s = size, shift = (variant % 3 - 1) * 0.05;
+    const auto ball = [&](double x, double y, double r, Color colour) {
+        canvas.circle(cx + static_cast<int>(std::lround((x + shift) * s)), cy + static_cast<int>(std::lround(y * s)), std::max(1, static_cast<int>(std::lround(r * s))), colour);
+    };
+    ball(-0.22, 0.22, 0.26, Color{30, 74, 36});
+    ball(0.22, 0.24, 0.25, Color{30, 74, 36});
+    ball(0.0, -0.02, 0.32, Color{40, 96, 44});
+    ball(-0.1, -0.12, 0.14, Color{74, 132, 66});  // lit from the upper left
+}
+
+int light_way(double screen_x, double screen_y) {
+    if (screen_x == 0 && screen_y == 0) return -1;
+    const int way = static_cast<int>(std::lround(std::atan2(screen_y, screen_x) / (2 * std::numbers::pi) * LIGHT_WAYS));
+    return ((way % LIGHT_WAYS) + LIGHT_WAYS) % LIGHT_WAYS;
+}
+
+Sun sun_at(double turn, int width, int day_length, int year_length) {
+    if (width <= 0 || day_length <= 0) return {};
+    double noon = std::fmod(-std::fmod(turn, day_length) * width / day_length + 0.75 * width, width);
+    if (noon < 0) noon += width;
+    const double phase = year_length > 0 ? std::fmod(turn, year_length) / year_length : 0.125;
+    const double tilt = -SUN_TILT * std::sin(2 * std::numbers::pi * (phase - 0.125));  // south in the northern winter
+    const double longitude = (noon / width - 0.5) * 2 * std::numbers::pi;
+    return {std::cos(tilt) * std::sin(longitude), std::sin(tilt), std::cos(tilt) * std::cos(longitude)};
+}
+
+SunLight sun_light(const Sun& sun, double map_x, double map_y, int width, int height) {
+    const double latitude = (0.5 - map_y / height) * std::numbers::pi, longitude = (map_x / width - 0.5) * 2 * std::numbers::pi;
+    const double sin_lat = std::sin(latitude), cos_lat = std::cos(latitude), sin_long = std::sin(longitude), cos_long = std::cos(longitude);
+    const double rise = sun.x * cos_lat * sin_long + sun.y * sin_lat + sun.z * cos_lat * cos_long;
+    const double east = sun.x * cos_long - sun.z * sin_long;
+    const double north = -sun.x * sin_lat * sin_long + sun.y * cos_lat - sun.z * sin_lat * cos_long;
+    return {rise, east, north};
+}
+
+double daylight(double rise) {
+    const double t = std::clamp((rise + 0.1) / 0.22, 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
+double twilight(double rise) { return std::clamp(1 - std::abs(rise - 0.02) / 0.14, 0.0, 1.0); }
+
+double shadow_length(const SunLight& light) {
+    if (light.rise <= 0.02) return 0.0;
+    return std::min(SHADOW_LONGEST, std::hypot(light.east, light.north) / light.rise);
 }
 
 }  // namespace bitzkey::ui

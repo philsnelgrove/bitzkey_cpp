@@ -2,6 +2,7 @@
 #include "ui/Sound.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -230,6 +231,69 @@ void Canvas::blit(SDL_Surface* source, int x, int y, std::uint8_t alpha) {
     SDL_Rect where{x, y, source->w, source->h};
     SDL_BlitSurface(source, nullptr, target_, &where);
     SDL_SetSurfaceAlphaMod(source, 255);
+}
+
+void Canvas::blit_turned(SDL_Surface* source, double cx, double cy, double angle, std::uint8_t alpha) {
+    if (!source || alpha == 0) return;
+    const int w = source->w, h = source->h;
+    const double half_w = w / 2.0, half_h = h / 2.0, c = std::cos(angle), s = std::sin(angle);
+    const double reach_x = std::abs(c) * half_w + std::abs(s) * half_h, reach_y = std::abs(s) * half_w + std::abs(c) * half_h;
+    const int x0 = std::max(clip_.x, static_cast<int>(std::floor(cx - reach_x))), x1 = std::min(clip_.right() - 1, static_cast<int>(std::ceil(cx + reach_x)));
+    const int y0 = std::max(clip_.y, static_cast<int>(std::floor(cy - reach_y))), y1 = std::min(clip_.bottom() - 1, static_cast<int>(std::ceil(cy + reach_y)));
+    if (x0 > x1 || y0 > y1) return;
+    SDL_LockSurface(source);
+    const auto* pixels = static_cast<const std::uint8_t*>(source->pixels);
+    const auto texel = [&](int x, int y) -> std::uint32_t {
+        if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+        return reinterpret_cast<const std::uint32_t*>(pixels + y * source->pitch)[x];
+    };
+    const double fade = alpha / 255.0;
+    for (int y = y0; y <= y1; ++y) {
+        auto* row = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(target_->pixels) + y * target_->pitch);
+        for (int x = x0; x <= x1; ++x) {
+            const double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+            const double sx = c * dx + s * dy + half_w - 0.5, sy = -s * dx + c * dy + half_h - 0.5;  // turned back
+            if (sx <= -1 || sy <= -1 || sx >= w || sy >= h) continue;
+            const int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+            const double fx = sx - ix, fy = sy - iy;
+            const std::array<std::pair<std::uint32_t, double>, 4> taps{{{texel(ix, iy), (1 - fx) * (1 - fy)}, {texel(ix + 1, iy), fx * (1 - fy)},
+                                                                         {texel(ix, iy + 1), (1 - fx) * fy}, {texel(ix + 1, iy + 1), fx * fy}}};
+            double a = 0, r = 0, g = 0, b = 0;
+            for (const auto& [pixel, weight] : taps) {
+                a += ((pixel >> 24) & 0xFF) * weight;
+                r += ((pixel >> 16) & 0xFF) * weight;
+                g += ((pixel >> 8) & 0xFF) * weight;
+                b += (pixel & 0xFF) * weight;
+            }
+            if (a < 0.5) continue;
+            a *= fade, r *= fade, g *= fade, b *= fade;
+            const double keep = 1.0 - a / 255.0;
+            const std::uint32_t old = row[x];
+            const auto mix = [&](double part, int shift) { return static_cast<std::uint32_t>(std::min(255.0, part + ((old >> shift) & 0xFF) * keep + 0.5)); };
+            row[x] = (mix(a, 24) << 24) | (mix(r, 16) << 16) | (mix(g, 8) << 8) | mix(b, 0);
+        }
+    }
+    SDL_UnlockSurface(source);
+}
+
+void Canvas::glow(double cx, double cy, double radius, Color color, double strength) {
+    if (radius <= 0 || strength <= 0) return;
+    const int x0 = std::max(clip_.x, static_cast<int>(std::floor(cx - radius))), x1 = std::min(clip_.right() - 1, static_cast<int>(std::ceil(cx + radius)));
+    const int y0 = std::max(clip_.y, static_cast<int>(std::floor(cy - radius))), y1 = std::min(clip_.bottom() - 1, static_cast<int>(std::ceil(cy + radius)));
+    for (int y = y0; y <= y1; ++y) {
+        auto* row = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(target_->pixels) + y * target_->pitch);
+        for (int x = x0; x <= x1; ++x) {
+            const double off = std::hypot(x + 0.5 - cx, y + 0.5 - cy) / radius;
+            if (off >= 1) continue;
+            const double share = strength * (1 - off) * (1 - off);
+            const std::uint32_t old = row[x];
+            const auto mix = [&](int shift, int to) {
+                const double was = (old >> shift) & 0xFF;
+                return static_cast<std::uint32_t>(std::min(255.0, was + (to - was) * share + 0.5));
+            };
+            row[x] = (old & 0xFF000000u) | (mix(16, color.r) << 16) | (mix(8, color.g) << 8) | mix(0, color.b);
+        }
+    }
 }
 
 void Canvas::label(TTF_Font* font, std::string_view words, Color color, const Rect& button) {

@@ -71,6 +71,11 @@ public:
     void polygon(std::initializer_list<std::pair<int, int>> points, Color color);  // filled
     void polygon(const std::vector<std::pair<int, int>>& corners, Color color);
     void blit(SDL_Surface* source, int x, int y, std::uint8_t alpha = 255);
+    // A picture drawn onto a cleared surface (so its colours are premultiplied by its alpha), its centre placed at
+    // (cx, cy) and turned clockwise by `angle` radians, smoothly.
+    void blit_turned(SDL_Surface* source, double cx, double cy, double angle, std::uint8_t alpha = 255);
+    // Light laid over what is drawn, brightest at (cx, cy) and fading out to `radius`, `strength` (0 to 1) at most.
+    void glow(double cx, double cy, double radius, Color color, double strength);
     // Limit drawing to a rectangle; none draws anywhere again.
     void set_clip(const std::optional<Rect>& area);
 

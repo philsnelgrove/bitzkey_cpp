@@ -2,6 +2,7 @@
 // The running world: the board, the sidebar inspector and insights, the footer, the colour graph,
 // the export list and dialogs.
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,7 +19,9 @@
 #include "ui/ColourGraph.hpp"
 #include "ui/Dialog.hpp"
 #include "ui/LanguageMenu.hpp"
+#include "ui/Look.hpp"
 #include "ui/Report.hpp"
+#include "ui/Sound.hpp"
 #include "ui/Window.hpp"
 
 namespace bitzkey::ui {
@@ -146,9 +149,21 @@ private:
     void draw(Canvas& canvas);
     void draw_header(Canvas& canvas);
     void draw_world(Canvas& canvas);
-    void draw_ground(Canvas& canvas, const Board& board, const Rect& view);  // the squares, their grass and the night
+    // The squares and their grass; `things` draws what lies on them, and with a sun, ridges' slopes are lit and shaded
+    // by it (the globe lights its own).
+    void draw_ground(Canvas& canvas, const Board& board, const Rect& view, bool things = true, const Sun* sun = nullptr);
+    // What lies on a square (piles, materials, gear, a shelter or site, a fire), drawn centred on (cx, cy) in a square
+    // cell_w by cell_h pixels; false if nothing lies there.
+    bool draw_things(Canvas& canvas, int x, int y, int cx, int cy, double cell_w, double cell_h);
+    // A Bitzkey as itself, with its hide, gear, herd's flag, leader and crown; and the rings round it if selected or
+    // on the export list.
+    void draw_figure(Canvas& canvas, const Bitzkey& agent, int x, int y, int radius, double opacity, int light = -1);  // lit that way (see LIGHT_WAYS)
+    void draw_halos(Canvas& canvas, const Bitzkey& agent, int x, int y, int radius);
+    // A call it made this turn, to be heard at that loudness from that side of the view.
+    void hear(const Bitzkey& agent, int px, const Rect& view, double nearness, std::vector<HeardCall>& heard) const;
     // The globe: the map wrapped round a sphere turned by globe_yaw_ about its axis and tipped by globe_tilt_, with
-    // each square's Bitzkeys stacked on it, the largest at the bottom.
+    // each square's Bitzkeys standing on it in rings, the largest in the middle, and close up, what lies there and
+    // its rocks and scrub, all upright on the ground.
     void draw_globe(Canvas& canvas);
     bool globe_event(const SDL_Event& event, const Rect& view);  // a right or middle drag turns it, the wheel zooms
     void pick_on_globe(int x, int y);  // a left click selects the Bitzkey there, or none
@@ -237,11 +252,25 @@ private:
     bool filtered_out(const Bitzkey& agent) const;  // hidden by the filters
     bool shown(const Bitzkey& agent, int least) const;  // whether a Bitzkey is drawn, `least` the smallest size the zoom shows
     std::vector<std::tuple<int, int, int, int>> globe_hits_;  // each living Bitzkey drawn on the globe: x, y, reach, identifier
+    std::vector<std::tuple<int, int, int, int>> map_hits_;    // and on the map, in its ring
+    std::map<int, Surface> standing_;  // cleared pictures, by size, to draw a standing thing on and turn
+    SDL_Surface* standing(int size);   // one of them, cleared
+    // How ridges and thickets light each pixel of the globe's ground picture: lit slopes, shaded slopes, cast shadows
+    // and scrub's roughness; worked out again only as the picture's size or the terrain changes.
+    std::vector<float> globe_slope_x_, globe_slope_y_, globe_rough_;  // the land's rise east and south, and scrub's roughness
+    std::tuple<int, int, int> globe_shade_for_{0, 0, -1};
+    Surface shadow_mask_;  // every shadow cast this frame, drawn at once
+    SDL_Surface* shadow_mask(const Canvas& canvas);  // cleared, as large as the window
+    // How far the sun has glided toward the next turn's place, 0 to 1, while playing (see tick); kept while paused.
+    double sun_fraction_ = 0.0;
+    double sun_turn() const { return simulation_->turn() + sun_fraction_; }
     // Where each pixel of the globe's disc lies on the map, worked out again only as its size or tilt changes.
     struct GlobeLook {
         int size = 0;
         double tilt = 0.0;
-        std::vector<float> longitude, row, light;  // a pixel each: the longitude before turning, the map's row (-1 off the disc), its light
+        // A pixel each: the longitude before turning, the map's row (-1 off the disc), how squarely it faces the viewer,
+        // and the sine and cosine of its latitude.
+        std::vector<float> longitude, row, facing, lat_sin, lat_cos;
     };
     GlobeLook globe_look_;
     Surface globe_ground_, globe_frame_;

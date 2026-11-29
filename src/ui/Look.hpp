@@ -72,11 +72,37 @@ std::vector<std::pair<int, int>> outline_offsets(int width);
 // pixels, so it shows on light ground and dark, with a pip at north, east, south and west.
 void draw_reticle(Canvas& canvas, int x, int y, int radius);
 
+// `light`, 0 to LIGHT_WAYS - 1, is the way the sun lies on the screen, clockwise from the east, and its shine falls on
+// that side, with no shadow painted below (the world casts it); -1, as in portraits, lights it from the top left with
+// a soft shadow below to the right.
+constexpr int LIGHT_WAYS = 8;
 void draw_bitzkey(Canvas& canvas, Dna dna, int x, int y, int radius, int ring_width = RING_WIDTH,
-                  bool alive = true, double opacity = 1.0);
+                  bool alive = true, double opacity = 1.0, int light = -1);
+int light_way(double screen_x, double screen_y);  // the LIGHT_WAYS way nearest a direction on the screen
 
 // A Bitzkey drawn alone, centred on a clear square, to be blitted as faintly as wanted.
-Surface bitzkey_layer(Dna dna, int radius, int ring_width = RING_WIDTH, bool alive = true);
+Surface bitzkey_layer(Dna dna, int radius, int ring_width = RING_WIDTH, bool alive = true, int light = -1);
+
+// The sun. It stands over the middle of the day's half of the map, gliding west a day's width each DAY_LENGTH turns
+// (`turn` may fall between turns), and over the equator in the mild seasons, south of it in the northern winter and
+// north in the southern, up to SUN_TILT. Its way is given in the globe's frame: x east at the map's middle column, y
+// toward the north pole, z out of the map's middle.
+constexpr double SUN_TILT = 23.4 * 3.14159265358979323846 / 180;
+struct Sun {
+    double x = 0, y = 0, z = 1;
+};
+Sun sun_at(double turn, int width, int day_length, int year_length);
+// The sun seen from a point of the map (in squares): the sine of its height (below 0 at night), and its way along the
+// ground, toward the east and toward the north, as long as the cosine of its height.
+struct SunLight {
+    double rise = 1, east = 0, north = 0;
+};
+SunLight sun_light(const Sun& sun, double map_x, double map_y, int width, int height);
+double daylight(double rise);  // 0 by night to 1 by day, through the twilight
+double twilight(double rise);  // the glow of dawn and dusk, 0 to 1
+// How long a shadow falls for each unit of height, the sun that high: long when low, at most SHADOW_LONGEST.
+constexpr double SHADOW_LONGEST = 4.0;
+double shadow_length(const SunLight& light);
 
 // A Bitzkey is drawn as a poker chip: its coloured edge CHIP_EDGE of its radius (at least the ring's width), with
 // CHIP_INSERTS lighter inserts round it. Each look drawn is kept, up to LOOKS_KEPT, the least recently drawn let go
@@ -109,6 +135,15 @@ constexpr std::uint32_t FLICKER_MS = 140;  // a fire's flicker, each frame this 
 SDL_Surface* prop_sprite(Prop prop, int size, int frame = 0);
 // Drawn centred on (cx, cy), `size` pixels across.
 void draw_prop(Canvas& canvas, Prop prop, int cx, int cy, int size, int frame = 0);
+
+// Where each of a square's Bitzkeys goes, as offsets from its centre, for their reaches (dot and ring) largest first:
+// the largest at the centre, the rest in rings round it by size, `gap` pixels apart, so none covers another. Rings
+// spill past the square when it is crowded.
+std::vector<std::pair<double, double>> ring_places(const std::vector<int>& reaches, int gap = 1);
+// Terrain standing on the globe, close up: a rock for a ridge, a bush for a thicket, `size` pixels across, its foot
+// at (cx, cy + size / 2).
+void draw_rock(Canvas& canvas, int cx, int cy, int size, int variant);
+void draw_bush(Canvas& canvas, int cx, int cy, int size, int variant);
 
 // The ground's texture, laid faintly over a square's colour: by its zone's usual temperature, or the sea.
 enum class Ground { Sand, Meadow, Snow, Ice, Sea };

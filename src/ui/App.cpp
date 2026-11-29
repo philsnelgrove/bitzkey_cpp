@@ -160,6 +160,72 @@ constexpr double CALL_VOLUME = 0.35;
 constexpr double GLOBE_SHARE = 0.46;
 constexpr double GLOBE_ZOOM_MAX = 8.0;
 constexpr int GLOBE_TEXTURE = 1600;
+constexpr double GLOBE_HEARING_ZOOM = 3.0;  // the globe zoomed in this far or more, calls are heard
+// Sunlight (see sun_at): by night the land keeps NIGHT_LIGHT of its light on the globe, and on the map is veiled
+// NIGHT_DARK (of 255) in NIGHT_TINT, its blue; dawn and dusk warm it up to TWILIGHT_GLOW. Shadows fall SHADOW_ALPHA dark
+// in full day; a ridge stands RIDGE_TALL of a square high and a thicket THICKET_TALL. A fire lights the ground round it
+// by night, FIRE_GLOW squares out, FIRE_GLOW_STRENGTH at most, in FIRELIGHT.
+constexpr double NIGHT_LIGHT = 0.3, NIGHT_DARK = 150, TWILIGHT_GLOW = 46, SHADOW_ALPHA = 105, RIDGE_TALL = 0.6, THICKET_TALL = 0.3;
+constexpr Color NIGHT_TINT{10, 16, 46};
+constexpr double FIRE_GLOW = 2.5, FIRE_GLOW_STRENGTH = 0.5;
+constexpr Color FIRELIGHT{255, 150, 60};
+
+namespace {
+
+// A shadow's outline: from a foot at (x0, y0) to (x1, y1), `half` wide each side, rounded at both ends.
+std::vector<std::pair<int, int>> capsule(double x0, double y0, double x1, double y1, double half) {
+    const double base = (x1 != x0 || y1 != y0) ? std::atan2(y1 - y0, x1 - x0) : 0.0;
+    std::vector<std::pair<int, int>> corners;
+    for (const auto& [x, y, from] : {std::tuple{x1, y1, base - std::numbers::pi / 2}, std::tuple{x0, y0, base + std::numbers::pi / 2}}) {
+        for (int step = 0; step <= 6; ++step) {
+            const double angle = from + std::numbers::pi * step / 6;
+            corners.push_back({static_cast<int>(std::lround(x + half * std::cos(angle))), static_cast<int>(std::lround(y + half * std::sin(angle)))});
+        }
+    }
+    return corners;
+}
+
+// A square block's shadow: the square, `half` each way from its middle, swept along (way_x, way_y).
+std::vector<std::pair<int, int>> swept_square(double mid_x, double mid_y, double half, double way_x, double way_y) {
+    std::vector<std::pair<double, double>> points;
+    for (const double shift : {0.0, 1.0}) {
+        for (const auto& [sx, sy] : {std::pair{-1, -1}, std::pair{1, -1}, std::pair{1, 1}, std::pair{-1, 1}}) points.push_back({mid_x + sx * half + way_x * shift, mid_y + sy * half + way_y * shift});
+    }
+    std::sort(points.begin(), points.end());
+    const auto turn = [](const auto& o, const auto& a, const auto& b) { return (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first); };
+    std::vector<std::pair<double, double>> hull;
+    for (int pass = 0; pass < 2; ++pass) {  // the lower and upper halves of its outline
+        const std::size_t start = hull.size();
+        for (const auto& point : points) {
+            while (hull.size() >= start + 2 && turn(hull[hull.size() - 2], hull.back(), point) <= 0) hull.pop_back();
+            hull.push_back(point);
+        }
+        hull.pop_back();
+        std::reverse(points.begin(), points.end());
+    }
+    std::vector<std::pair<int, int>> corners;
+    for (const auto& [x, y] : hull) corners.push_back({static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y))});
+    return corners;
+}
+
+// A picture drawn on a cleared surface (premultiplied), dimmed and cooled toward night as the daylight there.
+void dim_picture(SDL_Surface* picture, double day) {
+    if (day >= 0.999) return;
+    const double keep = NIGHT_LIGHT + (1 - NIGHT_LIGHT) * day, blue = std::min(1.0, keep + (1 - keep) * 0.35);
+    SDL_LockSurface(picture);
+    for (int y = 0; y < picture->h; ++y) {
+        auto* row = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(picture->pixels) + y * picture->pitch);
+        for (int x = 0; x < picture->w; ++x) {
+            const std::uint32_t pixel = row[x];
+            if (!(pixel >> 24)) continue;
+            const auto part = [&](int shift, double by) { return static_cast<std::uint32_t>(((pixel >> shift) & 0xFF) * by); };
+            row[x] = (pixel & 0xFF000000u) | (part(16, keep) << 16) | (part(8, keep) << 8) | part(0, blue);
+        }
+    }
+    SDL_UnlockSurface(picture);
+}
+
+}  // namespace
 constexpr double STACK_SPACING = 0.7;
 // The level of detail: zoomed out all the way, only the largest Bitzkeys (size 7) are drawn, and each step in shows
 // the next size down, until from ALL_SIZES_AT of the way in (on the wheel's scale) every size shows. The one chosen,
@@ -400,6 +466,11 @@ void App::tick(double seconds) {
         return;
     }
     const double interval = TURN_INTERVALS[static_cast<std::size_t>(speed_)];
+    struct Glide {  // the sun's place between turns, once the turns due are taken
+        App& app;
+        double interval;
+        ~Glide() { app.sun_fraction_ = interval > 0 ? std::clamp(app.elapsed_ / interval, 0.0, 1.0) : 0.0; }
+    } glide{*this, interval};
     if (interval > 0) {
         // As many turns as the time since the last calls for (32x and 64x need several a frame), but
         // never more than MAX_TURN_MS of them: a world too big to keep up runs as fast as it can.
@@ -982,6 +1053,21 @@ void App::close_graph() {
 std::optional<int> App::living_at(int x, int y) {
     Canvas canvas = window_.frame();
     const Board board = board_geometry(canvas);
+    if (!map_hits_.empty()) {  // as drawn, in rings: the one under the pointer, the last drawn on top, else the nearest
+        std::optional<int> nearest;
+        double nearest_distance = std::max<double>(UI(9), std::min(board.cell_width, board.cell_height) * 1.6);
+        for (auto hit = map_hits_.rbegin(); hit != map_hits_.rend(); ++hit) {
+            const auto [hx, hy, reach, identifier] = *hit;
+            const double distance = std::hypot(x - hx, y - hy);
+            if (distance <= reach) return board.rect.contains(x, y) ? std::optional<int>(identifier) : std::nullopt;
+            if (distance < nearest_distance) {
+                nearest = identifier;
+                nearest_distance = distance;
+            }
+        }
+        if (nearest) return board.rect.contains(x, y) ? nearest : std::nullopt;
+        // none drawn near: one too small to draw at this zoom, by its square, as before
+    }
     const Bitzkey* nearest = nullptr;
     double nearest_distance = std::numeric_limits<double>::infinity();
     for (const Bitzkey* agent : simulation_->living()) {
@@ -1015,10 +1101,16 @@ void App::pick_on_map(int start_x, int start_y, int end_x, int end_y, bool addin
         const Board board = board_geometry(canvas);
         const Rect box{std::min(start_x, end_x), std::min(start_y, end_y), std::abs(end_x - start_x) + 1, std::abs(end_y - start_y) + 1};
         if (adding) picked = graph_.selection();
-        for (const Bitzkey* agent : simulation_->living()) {
-            const int px = static_cast<int>(board.rect.x + (agent->x + 0.5) * board.cell_width);
-            const int py = static_cast<int>(board.rect.y + (agent->y + 0.5) * board.cell_height);
-            if (box.contains(px, py)) picked.insert(agent->identifier);
+        if (!map_hits_.empty()) {  // as drawn, in rings
+            for (const auto& [hx, hy, reach, identifier] : map_hits_) {
+                if (box.contains(hx, hy)) picked.insert(identifier);
+            }
+        } else {
+            for (const Bitzkey* agent : simulation_->living()) {
+                const int px = static_cast<int>(board.rect.x + (agent->x + 0.5) * board.cell_width);
+                const int py = static_cast<int>(board.rect.y + (agent->y + 0.5) * board.cell_height);
+                if (box.contains(px, py)) picked.insert(agent->identifier);
+            }
         }
     }
     graph_.select_all(picked);  // the map and the graph share one selection
@@ -1430,16 +1522,75 @@ void App::draw_globe(Canvas& canvas) {
     // The map drawn flat onto a picture of its own, a few pixels a square, then wrapped round the globe.
     const int per = std::max(2, std::min(12, GLOBE_TEXTURE / std::max(width, height)));
     if (!globe_ground_ || globe_ground_->w != width * per || globe_ground_->h != height * per) globe_ground_ = make_surface(width * per, height * per);
+    const double radius = std::min(view.w, view.h) * GLOBE_SHARE * globe_zoom_;
+    const double cell = std::numbers::pi * radius / height;  // a square's height at the globe's face
+    const bool things_stand = cell >= PROP_DETAIL;  // close enough that what lies on a square stands on it
     {
         Canvas flat(globe_ground_.get());
         const Board board{{0, 0, width * per, height * per}, static_cast<double>(per), static_cast<double>(per)};
-        draw_ground(flat, board, board.rect);
+        draw_ground(flat, board, board.rect, !things_stand, nullptr);
     }
-    const double radius = std::min(view.w, view.h) * GLOBE_SHARE * globe_zoom_;
+    const Sun sun = sun_at(sun_turn(), width, DAY_LENGTH, YEAR_LENGTH);
+    const int gw = width * per, gh = height * per;
+    // Ridges and thickets in relief: the slope of the land at each pixel of the ground picture, ridges high and thickets
+    // a little raised and rough, worked out again only as the terrain changes; lit by the sun as it moves.
+    if (globe_shade_for_ != std::tuple{width, height, simulation_->relief_squares()} || globe_slope_x_.size() != static_cast<std::size_t>(gw) * gh) {
+        globe_shade_for_ = {width, height, simulation_->relief_squares()};
+        globe_slope_x_.clear();
+        globe_slope_y_.clear();
+        globe_rough_.clear();
+        if (simulation_->relief_squares() > 0) {
+            const auto rise = [&](int x, int y) { const int relief = simulation_->relief_at(((x % width) + width) % width, std::clamp(y, 0, height - 1)); return relief == 1 ? 1.0 : relief == 2 ? 0.3 : 0.0; };
+            const auto lie = [&](double tx, double ty) {  // the height at a pixel, smoothly between squares
+                const double sx = tx / per - 0.5, sy = ty / per - 0.5;
+                const int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+                const double fx = sx - ix, fy = sy - iy;
+                return (rise(ix, iy) * (1 - fx) + rise(ix + 1, iy) * fx) * (1 - fy) + (rise(ix, iy + 1) * (1 - fx) + rise(ix + 1, iy + 1) * fx) * fy;
+            };
+            const std::size_t texels = static_cast<std::size_t>(gw) * gh;
+            globe_slope_x_.assign(texels, 0.0f);
+            globe_slope_y_.assign(texels, 0.0f);
+            globe_rough_.assign(texels, 1.0f);
+            for (int ty = 0; ty < gh; ++ty) {
+                for (int tx = 0; tx < gw; ++tx) {
+                    const std::size_t at = static_cast<std::size_t>(ty) * gw + tx;
+                    globe_slope_x_[at] = static_cast<float>((lie(tx + 1.5, ty + 0.5) - lie(tx - 0.5, ty + 0.5)) * per / 2);  // rising east
+                    globe_slope_y_[at] = static_cast<float>((lie(tx + 0.5, ty + 1.5) - lie(tx + 0.5, ty - 0.5)) * per / 2);  // rising south
+                    if (rise(tx / per, ty / per) == 0.3) {  // scrub: rough
+                        const unsigned noise = (static_cast<unsigned>(tx) * 73856093U) ^ (static_cast<unsigned>(ty) * 19349663U);
+                        globe_rough_[at] = static_cast<float>(0.8 + 0.2 * ((noise >> 7) % 97) / 96.0);
+                    }
+                }
+            }
+        }
+    }
+    // The shadows ridges cast now, square by square, away from the sun, longer as it is lower.
+    std::vector<float> cast;
+    if (!globe_slope_x_.empty()) {
+        cast.assign(static_cast<std::size_t>(width) * height, 0.0f);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                if (!simulation_->ridge_at(x, y)) continue;
+                const SunLight light = sun_light(sun, x + 0.5, y + 0.5, width, height);
+                const double length = shadow_length(light) * RIDGE_TALL, flat = std::hypot(light.east, light.north);
+                if (length <= 0 || flat <= 0) continue;
+                const double way_x = -light.east / flat, way_y = light.north / flat, strength = daylight(light.rise);
+                for (double along = 0.5; along <= length + 0.5; along += 0.5) {
+                    const int sx = static_cast<int>(std::floor(x + 0.5 + way_x * along)), sy = static_cast<int>(std::floor(y + 0.5 + way_y * along));
+                    if (sy < 0 || sy >= height) break;
+                    const int wx = ((sx % width) + width) % width;
+                    if (simulation_->ridge_at(wx, sy)) continue;
+                    float& shade = cast[static_cast<std::size_t>(sy) * width + wx];
+                    shade = std::max(shade, static_cast<float>(strength * (1 - 0.4 * along / (length + 0.5))));
+                }
+            }
+        }
+    }
     const int size = 2 * static_cast<int>(std::ceil(radius)) + 1;
     if (globe_look_.size != size || globe_look_.tilt != globe_tilt_) {  // where each pixel of the disc lies on the map
-        globe_look_ = {size, globe_tilt_, std::vector<float>(static_cast<std::size_t>(size) * size), std::vector<float>(static_cast<std::size_t>(size) * size, -1.0f),
-                       std::vector<float>(static_cast<std::size_t>(size) * size)};
+        const std::size_t pixels = static_cast<std::size_t>(size) * size;
+        globe_look_ = {size, globe_tilt_, std::vector<float>(pixels), std::vector<float>(pixels, -1.0f), std::vector<float>(pixels),
+                       std::vector<float>(pixels), std::vector<float>(pixels)};
         const double c = std::cos(globe_tilt_), sn = std::sin(globe_tilt_), half = size / 2.0;
         for (int py = 0; py < size; ++py) {
             for (int px = 0; px < size; ++px) {
@@ -1450,22 +1601,28 @@ void App::draw_globe(Canvas& canvas) {
                 const std::size_t at = static_cast<std::size_t>(py) * size + px;
                 globe_look_.longitude[at] = static_cast<float>(std::atan2(nx, z1));
                 globe_look_.row[at] = static_cast<float>(0.5 - std::asin(std::clamp(y1, -1.0, 1.0)) / std::numbers::pi);
-                const double lit = std::max(0.0, -0.35 * nx + 0.45 * ny + 0.82 * nz);  // lit from the upper left, in front
-                globe_look_.light[at] = static_cast<float>(0.35 + 0.65 * lit);
+                globe_look_.facing[at] = static_cast<float>(nz);
+                globe_look_.lat_sin[at] = static_cast<float>(std::clamp(y1, -1.0, 1.0));
+                globe_look_.lat_cos[at] = static_cast<float>(std::sqrt(std::max(0.0, 1 - y1 * y1)));
             }
         }
     }
-    if (!globe_frame_ || globe_frame_->w != size) globe_frame_ = make_surface(size, size);
+    // Only the part of the disc in view is worked out: zoomed in, most of it lies outside.
+    const int cx = view.centerx(), cy = view.centery(), disc_left = cx - size / 2, disc_top = cy - size / 2;
+    const int seen_x0 = std::max(0, view.x - disc_left), seen_x1 = std::min(size, view.right() - disc_left);
+    const int seen_y0 = std::max(0, view.y - disc_top), seen_y1 = std::min(size, view.bottom() - disc_top);
+    const int seen_w = std::max(1, seen_x1 - seen_x0), seen_h = std::max(1, seen_y1 - seen_y0);
+    if (!globe_frame_ || globe_frame_->w != seen_w || globe_frame_->h != seen_h) globe_frame_ = make_surface(seen_w, seen_h);
     SDL_Surface* ground = globe_ground_.get();
     SDL_Surface* frame = globe_frame_.get();
     SDL_LockSurface(ground);
     SDL_LockSurface(frame);
     const double turn = globe_yaw_ / (2 * std::numbers::pi);
-    std::vector<int> rows(static_cast<std::size_t>(size));
-    std::iota(rows.begin(), rows.end(), 0);
+    std::vector<int> rows(static_cast<std::size_t>(std::max(0, seen_y1 - seen_y0)));
+    std::iota(rows.begin(), rows.end(), seen_y0);
     std::for_each(std::execution::par, rows.begin(), rows.end(), [&](int py) {
-        auto* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(frame->pixels) + py * frame->pitch);
-        for (int px = 0; px < size; ++px) {
+        auto* out = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(frame->pixels) + (py - seen_y0) * frame->pitch) - seen_x0;
+        for (int px = seen_x0; px < seen_x1; ++px) {
             const std::size_t at = static_cast<std::size_t>(py) * size + px;
             const float row = globe_look_.row[at];
             if (row < 0) {
@@ -1476,65 +1633,228 @@ void App::draw_globe(Canvas& canvas) {
             u -= std::floor(u);
             const int tx = std::min(ground->w - 1, static_cast<int>(u * ground->w)), ty = std::min(ground->h - 1, static_cast<int>(row * ground->h));
             const std::uint32_t pixel = reinterpret_cast<const std::uint32_t*>(static_cast<const std::uint8_t*>(ground->pixels) + ty * ground->pitch)[tx];
-            const float light = globe_look_.light[at];
-            const auto channel = [&](int shift) { return std::min(255u, static_cast<std::uint32_t>(((pixel >> shift) & 0xFF) * light)); };
-            out[px] = 0xFF000000u | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+            // Lit by the sun: how high it stands over this point, the land's slope there, and the shadows on it.
+            const double longitude = (u - 0.5) * 2 * std::numbers::pi, sin_long = std::sin(longitude), cos_long = std::cos(longitude);
+            const double sin_lat = globe_look_.lat_sin[at], cos_lat = globe_look_.lat_cos[at];
+            const double rise = sun.x * cos_lat * sin_long + sun.y * sin_lat + sun.z * cos_lat * cos_long;
+            const double day = daylight(rise), glow = twilight(rise);
+            double relief = 1.0;
+            if (!globe_slope_x_.empty()) {
+                const std::size_t texel = static_cast<std::size_t>(ty) * gw + tx;
+                const double east = sun.x * cos_long - sun.z * sin_long, north = -sun.x * sin_lat * sin_long + sun.y * cos_lat - sun.z * sin_lat * cos_long;
+                // A slope rising away from the sun faces it.
+                const double facing_sun = std::clamp(1.0 - 0.55 * (globe_slope_x_[texel] * east - globe_slope_y_[texel] * north), 0.55, 1.4);
+                relief = (1 + (facing_sun - 1) * day) * globe_rough_[texel];
+                relief *= 1 - 0.34 * cast[static_cast<std::size_t>(ty / per) * width + tx / per];
+            }
+            const double lit = (NIGHT_LIGHT + (1 - NIGHT_LIGHT) * day * (0.6 + 0.4 * std::max(0.0, rise))) * (0.8 + 0.2 * globe_look_.facing[at]) * relief;
+            const auto channel = [&](int shift, double warm, double night) {
+                return std::min(255u, static_cast<std::uint32_t>(std::max(0.0, ((pixel >> shift) & 0xFF) * lit * (1 + warm * glow) + night * (1 - day))));
+            };
+            out[px] = 0xFF000000u | (channel(16, 0.35, NIGHT_TINT.r) << 16) | (channel(8, 0.08, NIGHT_TINT.g) << 8) | channel(0, -0.15, NIGHT_TINT.b);
         }
     });
     SDL_UnlockSurface(frame);
     SDL_UnlockSurface(ground);
-    const int cx = view.centerx(), cy = view.centery();
-    canvas.blit(frame, cx - size / 2, cy - size / 2);
+    if (seen_x1 > seen_x0 && seen_y1 > seen_y0) canvas.blit(frame, disc_left + seen_x0, disc_top + seen_y0);
 
-    // Each square's Bitzkeys, stacked largest at the bottom, the stacks drawn from the back of the globe to the front.
+    // What stands on the globe, drawn from its back to its front: each square's Bitzkeys in rings round its largest,
+    // and close up, its rocks or scrub and what lies on it, each upright on the ground, leaning out with the globe, lit
+    // by the sun and casting its shadow on the ground away from it.
+    const double c = std::cos(globe_tilt_), sn = std::sin(globe_tilt_), cy_yaw = std::cos(globe_yaw_), sy_yaw = std::sin(globe_yaw_);
+    const auto seen = [&](double vx, double vy, double vz) {  // a way in the map's frame, on the screen: turned, then tipped
+        const double x = vx * cy_yaw - vz * sy_yaw, z = vx * sy_yaw + vz * cy_yaw;
+        return std::pair{x, -(vy * c - z * sn)};
+    };
+    const auto [sun_screen_x, sun_screen_y] = seen(sun.x, sun.y, sun.z);
+    struct Spot {
+        double x, y, depth, up_x, up_y;  // where on the screen, how near the front (1 facing), and its up on the screen
+        double east_x, east_y, north_x, north_y;  // the ground's east and north there, on the screen
+        SunLight light;
+    };
+    const auto spot = [&](double map_x, double map_y) -> std::optional<Spot> {  // a point of the map, in squares
+        const double latitude = (0.5 - map_y / height) * std::numbers::pi;
+        const double longitude = (map_x / width - 0.5) * 2 * std::numbers::pi;
+        const double sin_lat = std::sin(latitude), cos_lat = std::cos(latitude), sin_long = std::sin(longitude), cos_long = std::cos(longitude);
+        const auto [x, up] = seen(cos_lat * sin_long, sin_lat, cos_lat * cos_long);
+        const double y = -up;
+        const double depth = sin_lat * sn + (cos_lat * sin_long * sy_yaw + cos_lat * cos_long * cy_yaw) * c;
+        if (depth < 0.08) return std::nullopt;  // round the back, or too near the edge to see
+        // Up: away from the globe's middle as seen, and straight up where the ground faces the viewer.
+        const double out = std::hypot(x, y);
+        const double up_x = x, up_y = -y - (1 - out), length = std::hypot(up_x, up_y);
+        const auto [east_x, east_y] = seen(cos_long, 0, -sin_long);
+        const auto [north_x, north_y] = seen(-sin_lat * sin_long, cos_lat, -sin_lat * cos_long);
+        return Spot{cx + x * radius, cy - y * radius, depth, up_x / length, up_y / length, east_x, east_y, north_x, north_y,
+                    sun_light(sun, map_x, map_y, width, height)};
+    };
+    // A picture drawn centred on a cleared square, dimmed as the light there, stood with its foot `foot` below its
+    // centre on the ground at a spot.
+    const auto stand = [&](SDL_Surface* picture, const Spot& at, double foot, std::uint8_t alpha = 255) {
+        dim_picture(picture, daylight(at.light.rise));
+        canvas.blit_turned(picture, at.x + at.up_x * foot, at.y + at.up_y * foot, std::atan2(at.up_x, -at.up_y), alpha);
+    };
+    const auto lit_way = [&](const Spot& at) {  // the sun's way on a picture stood there
+        const double turn_by = -std::atan2(at.up_x, -at.up_y), cs = std::cos(turn_by), ss = std::sin(turn_by);
+        return light_way(sun_screen_x * cs - sun_screen_y * ss, sun_screen_x * ss + sun_screen_y * cs);
+    };
+    // Its shadow on the ground: `tall` and `wide` pixels, from its foot away from the sun.
+    std::vector<std::pair<std::vector<std::pair<int, int>>, std::uint8_t>> shadows;
+    const auto cast_shadow = [&](const Spot& at, double tall, double wide) {
+        const double length = shadow_length(at.light) * tall, flat = std::hypot(at.light.east, at.light.north);
+        if (length <= 0.5 || flat <= 0) return;
+        const double away_east = -at.light.east / flat, away_north = -at.light.north / flat;
+        const double way_x = (away_east * at.east_x + away_north * at.north_x) * length, way_y = (away_east * at.east_y + away_north * at.north_y) * length;
+        shadows.push_back({capsule(at.x, at.y, at.x + way_x, at.y + way_y, wide / 2), static_cast<std::uint8_t>(SHADOW_ALPHA * daylight(at.light.rise))});
+    };
+    struct Standing {
+        double depth;
+        int kind;  // 0 a rock or bush, 1 what lies on a square, 2 its Bitzkeys
+        int x, y;
+        Spot at;
+    };
+    std::vector<Standing> standing_things;
     std::map<std::pair<int, int>, std::vector<const Bitzkey*>> squares;
     for (const auto& agent : simulation_->agents()) {
         if (corpse_opacity(*agent) > 0) squares[{agent->x, agent->y}].push_back(agent.get());
     }
-    struct Stack {
-        double depth;
-        int x, y;
-        const std::vector<const Bitzkey*>* members;
-    };
-    std::vector<Stack> stacks;
-    const double c = std::cos(globe_tilt_), sn = std::sin(globe_tilt_);
     for (const auto& [square, members] : squares) {
-        const double latitude = (0.5 - (square.second + 0.5) / height) * std::numbers::pi;
-        const double longitude = ((square.first + 0.5) / width - 0.5) * 2 * std::numbers::pi - globe_yaw_;
-        const double x1 = std::cos(latitude) * std::sin(longitude), y1 = std::sin(latitude), z1 = std::cos(latitude) * std::cos(longitude);
-        const double y = y1 * c - z1 * sn, z = y1 * sn + z1 * c;
-        if (z < 0.08) continue;  // round the back, or too near the edge to see
-        stacks.push_back({z, cx + static_cast<int>(std::lround(x1 * radius)), cy - static_cast<int>(std::lround(y * radius)), &members});
+        if (const auto at = spot(square.first + 0.5, square.second + 0.5)) standing_things.push_back({at->depth, 2, square.first, square.second, *at});
     }
-    std::sort(stacks.begin(), stacks.end(), [](const Stack& a, const Stack& b) { return a.depth < b.depth; });
+    const bool terrain_stands = cell >= TEXTURE_FROM && simulation_->relief_squares() > 0;
+    std::vector<std::pair<int, int>> fires;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const bool relief = terrain_stands && simulation_->relief_at(x, y) != 0;
+            const bool fire = simulation_->fire_at(x, y) > simulation_->turn();
+            if (!relief && !things_stand && !fire) continue;
+            const auto at = spot(x + 0.5, y + 0.5);
+            if (!at || !view.inflate(static_cast<int>(4 * cell), static_cast<int>(4 * cell)).contains(static_cast<int>(at->x), static_cast<int>(at->y))) continue;
+            if (fire) fires.push_back({x, y});
+            if (relief) standing_things.push_back({at->depth, 0, x, y, *at});
+            if (things_stand) standing_things.push_back({at->depth, 1, x, y, *at});
+        }
+    }
+    std::sort(standing_things.begin(), standing_things.end(), [](const Standing& a, const Standing& b) { return a.depth != b.depth ? a.depth < b.depth : a.kind < b.kind; });
     globe_hits_.clear();
-    const double cell = std::numbers::pi * radius / height;  // a square's height at the globe's face
     const auto [smallest, largest] = map_dot_radii(cell);
     const int least = smallest_shown(globe_zoom_, 0.5, GLOBE_ZOOM_MAX);
     int drawn = 0, hidden = 0;
-    for (const Stack& stack : stacks) {
+    std::vector<HeardCall> heard;  // this turn's calls, near enough to hear, once
+    const bool hearing = globe_zoom_ >= GLOBE_HEARING_ZOOM && simulation_->turn() != calls_heard_turn_;
+    const double nearness = (globe_zoom_ - GLOBE_HEARING_ZOOM) / (GLOBE_ZOOM_MAX - GLOBE_HEARING_ZOOM);
+    // Each square's Bitzkeys placed in rings, laid on the ground: across the screen as they are, and from near to far
+    // foreshortened as the ground turns away; those further back drawn first.
+    struct Placed {
+        const Bitzkey* agent;
+        Spot at;
+        int reach;
+    };
+    std::map<std::pair<int, int>, std::vector<Placed>> placed;
+    for (const Standing& thing : standing_things) {
+        const double shrink = 0.55 + 0.45 * thing.depth;  // foreshortened toward the edge
+        if (thing.kind == 0) {
+            const double side = std::max(3.0, cell * 0.8 * shrink);
+            cast_shadow(thing.at, side * (simulation_->ridge_at(thing.x, thing.y) ? 0.8 : 0.6), side * 0.8);
+            continue;
+        }
+        if (thing.kind == 1) {
+            const double square = cell * shrink;
+            if (simulation_->shelter_at(thing.x, thing.y)) cast_shadow(thing.at, square * 0.7, square * 0.8);
+            else if (simulation_->site_at(thing.x, thing.y) > 0) cast_shadow(thing.at, square * 0.3, square * 0.7);
+            else if (simulation_->meat_pile_at(thing.x, thing.y) || simulation_->fruit_pile_at(thing.x, thing.y)) cast_shadow(thing.at, square * 0.2, square * 0.5);
+            continue;
+        }
         std::vector<const Bitzkey*> members;
-        for (const Bitzkey* agent : *stack.members) {
+        for (const Bitzkey* agent : squares[{thing.x, thing.y}]) {
             if (shown(*agent, least)) members.push_back(agent);
             else if (!filtered_out(*agent)) ++hidden;  // too small to see from this far out
         }
+        if (members.empty()) continue;
         drawn += static_cast<int>(members.size());
         std::stable_sort(members.begin(), members.end(), [](const Bitzkey* a, const Bitzkey* b) { return a->body[Size] > b->body[Size]; });
-        const double shrink = 0.55 + 0.45 * stack.depth;  // foreshortened toward the edge
-        int lift = 0;
-        for (const Bitzkey* agent : members) {
-            const int dot = std::max(2, static_cast<int>(std::lround(dot_radius(agent->body[Size], largest, smallest) * shrink)));
-            const int py = stack.y - lift;
-            draw_bitzkey(canvas, agent->dna, stack.x, py, dot, RING_WIDTH, agent->alive(), corpse_opacity(*agent));
-            if (agent->alive()) globe_hits_.push_back({stack.x, py, dot + RING_WIDTH, agent->identifier});  // drawn last, on top
-            if (selected_id_ && agent->identifier == *selected_id_) {
-                draw_reticle(canvas, stack.x, py, static_cast<int>(std::lround((dot + RING_WIDTH + UI(3)) * reticle_pulse())));
-            }
-            lift += std::max(2, static_cast<int>(std::lround((dot + RING_WIDTH) * STACK_SPACING)));  // the next above, its face clear
+        std::vector<int> reaches;
+        for (const Bitzkey* agent : members) reaches.push_back(std::max(2, static_cast<int>(std::lround(dot_radius(agent->body[Size], largest, smallest) * shrink))) + RING_WIDTH);
+        const std::vector<std::pair<double, double>> places = ring_places(reaches);
+        const double across_x = -thing.at.up_y, across_y = thing.at.up_x;
+        std::vector<std::size_t> order(members.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return places[a].second < places[b].second; });
+        std::vector<Placed>& here = placed[{thing.x, thing.y}];
+        for (const std::size_t index : order) {
+            Spot at = thing.at;
+            at.x += across_x * places[index].first - at.up_x * places[index].second * thing.depth;
+            at.y += across_y * places[index].first - at.up_y * places[index].second * thing.depth;
+            here.push_back({members[index], at, reaches[index]});
+            cast_shadow(at, reaches[index] * 2.0 * corpse_opacity(*members[index]), reaches[index] * 1.7);
         }
     }
+    if (!shadows.empty()) {  // all the shadows at once, so where they cross the ground is no darker
+        SDL_Surface* mask = shadow_mask(canvas);
+        Canvas shade(mask);
+        shade.set_clip(view);
+        for (const auto& [corners, alpha] : shadows) shade.polygon(corners, Color{0, 0, 0, alpha});
+        canvas.blit(mask, 0, 0);
+    }
+    for (const auto& agent : simulation_->agents()) {  // the way each came this turn, faint, beneath them all
+        if (!shown(*agent, least) || agent->trail.empty()) continue;
+        const int dot = dot_radius(agent->body[Size], largest, smallest);
+        for (const auto& [x, y] : agent->trail) {
+            if (x == agent->x && y == agent->y) continue;
+            const auto at = spot(x + 0.5, y + 0.5);
+            if (!at) continue;
+            const int side = 2 * (dot + RING_WIDTH) + 8;
+            SDL_Surface* picture = standing(side);
+            Canvas on(picture);
+            draw_bitzkey(on, agent->dna, side / 2, side / 2, std::max(2, static_cast<int>(std::lround(dot * (0.55 + 0.45 * at->depth)))), RING_WIDTH, agent->alive(), 1.0, lit_way(*at));
+            stand(picture, *at, dot + RING_WIDTH, static_cast<std::uint8_t>(255 * TRAIL_OPACITY));
+        }
+    }
+    std::vector<std::tuple<const Bitzkey*, int, int, int>> halos;
+    for (const Standing& thing : standing_things) {
+        const double shrink = 0.55 + 0.45 * thing.depth;  // foreshortened toward the edge
+        if (thing.kind == 0) {
+            const int side = std::max(3, static_cast<int>(std::lround(cell * 0.8 * shrink)));
+            SDL_Surface* picture = standing(side + 4);
+            Canvas on(picture);
+            const int variant = thing.x * 7 + thing.y * 13;
+            if (simulation_->ridge_at(thing.x, thing.y)) draw_rock(on, (side + 4) / 2, (side + 4) / 2, side, variant);
+            else draw_bush(on, (side + 4) / 2, (side + 4) / 2, side, variant);
+            stand(picture, thing.at, side / 2.0);
+            continue;
+        }
+        if (thing.kind == 1) {
+            const int square = static_cast<int>(std::lround(cell * shrink));
+            const int side = 2 * square;
+            SDL_Surface* picture = standing(side);
+            Canvas on(picture);
+            if (draw_things(on, thing.x, thing.y, side / 2, side / 2, square, square)) stand(picture, thing.at, square / 2.0);
+            continue;
+        }
+        for (const Placed& one : placed[{thing.x, thing.y}]) {
+            const Bitzkey& agent = *one.agent;
+            const int dot = one.reach - RING_WIDTH, side = 2 * (3 * dot + RING_WIDTH) + 8;
+            SDL_Surface* picture = standing(side);
+            Canvas on(picture);
+            draw_figure(on, agent, side / 2, side / 2, dot, 1.0, lit_way(one.at));
+            stand(picture, one.at, one.reach, static_cast<std::uint8_t>(py_round(255 * std::min(1.0, corpse_opacity(agent)))));
+            const int fx = static_cast<int>(std::lround(one.at.x + one.at.up_x * one.reach)), fy = static_cast<int>(std::lround(one.at.y + one.at.up_y * one.reach));
+            halos.push_back({&agent, fx, fy, dot});
+            if (agent.alive()) globe_hits_.push_back({fx, fy, one.reach, agent.identifier});  // drawn last, on top
+            if (hearing && view.contains(fx, fy)) hear(agent, fx, view, nearness, heard);
+        }
+    }
+    for (const auto& [x, y] : fires) {  // fires glow round them, by night
+        const auto at = spot(x + 0.5, y + 0.5);
+        if (at) canvas.glow(at->x, at->y, std::max(6.0, FIRE_GLOW * cell), FIRELIGHT, FIRE_GLOW_STRENGTH * (1 - daylight(at->light.rise)));
+    }
+    for (const auto& [agent, fx, fy, dot] : halos) draw_halos(canvas, *agent, fx, fy, dot);
     if (drawn == 0 && hidden > 0) say_too_far(canvas, view);
     canvas.set_clip(std::nullopt);
+    if (hearing) {
+        calls_heard_turn_ = simulation_->turn();
+        calls_heard(heard);
+    }
 }
 
 bool App::shown(const Bitzkey& agent, int least) const {
@@ -1684,7 +2004,7 @@ void App::draw_header(Canvas& canvas) {
     }
 }
 
-void App::draw_ground(Canvas& canvas, const Board& board, const Rect& view) {
+void App::draw_ground(Canvas& canvas, const Board& board, const Rect& view, bool things, const Sun* sun) {
     // The ground: each row in its temperature's colour, the sea, their textures, the grass and the night.
     const Rect& rect = board.rect;
     for (int y = 0; y < simulation_->height(); ++y) {  // each row in its temperature's colour
@@ -1725,14 +2045,32 @@ void App::draw_ground(Canvas& canvas, const Board& board, const Rect& view) {
             }
         }
     }
-    if (simulation_->relief_squares() > 0) {  // terrain: ridges grey-brown, thickets dark green
+    if (simulation_->relief_squares() > 0) {  // terrain: thickets dark green; ridges grey-brown, their slopes lit by the sun
+        const auto square_rect = [&](int x, int y) {
+            const int left = static_cast<int>(py_round(rect.x + x * board.cell_width)), top = static_cast<int>(py_round(rect.y + y * board.cell_height));
+            return Rect{left, top, static_cast<int>(py_round(rect.x + (x + 1) * board.cell_width)) - left, static_cast<int>(py_round(rect.y + (y + 1) * board.cell_height)) - top};
+        };
+        const auto ridge = [&](int x, int y) { return simulation_->ridge_at(x, y); };
         for (int y = y0; y < y1; ++y) {
             for (int x = x0; x < x1; ++x) {
                 const int relief = simulation_->relief_at(x, y);
                 if (!relief) continue;
-                const int left = static_cast<int>(py_round(rect.x + x * board.cell_width)), top = static_cast<int>(py_round(rect.y + y * board.cell_height));
-                canvas.fill_rect({left, top, static_cast<int>(py_round(rect.x + (x + 1) * board.cell_width)) - left, static_cast<int>(py_round(rect.y + (y + 1) * board.cell_height)) - top},
-                                 relief == 1 ? Color{122, 104, 84, 170} : Color{34, 82, 40, 180});
+                const Rect cell = square_rect(x, y);
+                canvas.fill_rect(cell, relief == 1 ? Color{112, 104, 98, 205} : Color{34, 82, 40, 180});
+                if (relief != 1 || !sun) continue;
+                const SunLight light = sun_light(*sun, x + 0.5, y + 0.5, simulation_->width(), simulation_->height());
+                const double day = daylight(light.rise);
+                if (day <= 0.02) continue;
+                const int edge = std::max(1, std::min(cell.w, cell.h) / 5);
+                // Each open side: lit as it faces the sun along the ground, shaded as it faces away.
+                for (const auto& [dx, dy] : {std::pair{0, -1}, std::pair{-1, 0}, std::pair{0, 1}, std::pair{1, 0}}) {
+                    if (ridge(x + dx, y + dy)) continue;
+                    const double facing = dx * light.east - dy * light.north;
+                    const Rect side = dy < 0 ? Rect{cell.x, cell.y, cell.w, edge} : dy > 0 ? Rect{cell.x, cell.bottom() - edge, cell.w, edge}
+                                    : dx < 0 ? Rect{cell.x, cell.y, edge, cell.h} : Rect{cell.right() - edge, cell.y, edge, cell.h};
+                    if (facing > 0) canvas.fill_rect(side, Color{238, 230, 212, static_cast<std::uint8_t>(std::min(1.0, facing) * 150 * day)});
+                    else canvas.fill_rect(side, Color{30, 24, 20, static_cast<std::uint8_t>(std::min(1.0, -facing) * 170 * day)});
+                }
             }
         }
     }
@@ -1810,51 +2148,10 @@ void App::draw_ground(Canvas& canvas, const Board& board, const Rect& view) {
             }
         }
     }
-    for (int y = y0; y < y1; ++y) {  // the piles: meat to the left of a square and fruit to the right, each with its count
+    for (int y = y0; y < y1 && things; ++y) {  // what lies on each square
         for (int x = x0; x < x1; ++x) {
-            const int meat = simulation_->meat_pile_at(x, y), fruit = simulation_->fruit_pile_at(x, y);
-            const int stone = simulation_->pile_at(x, y, StonePile), bone = simulation_->pile_at(x, y, BonePile), wood = simulation_->pile_at(x, y, WoodPile);
-            int gear = 0;
-            for (const PileKind kind : {BoneAxePile, ClubPile, StoneAxePile, BoneArmourPile, WoodArmourPile, BowPile}) gear += simulation_->pile_at(x, y, kind);
-            const bool fire = simulation_->fire_at(x, y) > simulation_->turn();
-            const bool shelter = simulation_->shelter_at(x, y), site = simulation_->site_at(x, y) > 0;
-            if (!meat && !fruit && !stone && !bone && !wood && !gear && !fire && !shelter && !site) continue;
-            const int cx = static_cast<int>(py_round(rect.x + (x + 0.5) * board.cell_width));
-            const int cy = static_cast<int>(py_round(rect.y + (y + 0.5) * board.cell_height));
-            const int half = std::max(2, static_cast<int>(py_round(std::min(board.cell_width, board.cell_height) * 0.25)));
-            // Near enough, each drawn as itself: a cabin, a stack of logs to build with, bones, logs and stones along the foot
-            // of the square, and flames; further out, simple marks.
-            const int square = static_cast<int>(std::min(board.cell_width, board.cell_height));
-            const bool pictured = square >= PROP_DETAIL;
-            if (pictured && (shelter || site)) draw_prop(canvas, shelter ? Prop::Cabin : Prop::Site, cx, cy, square);
-            if (pictured) {
-                const int slot = std::max(4, square * 2 / 5);
-                const std::array<std::pair<int, Prop>, 3> heaps{{{stone, Prop::Stones}, {bone, Prop::Bones}, {wood, Prop::Logs}}};
-                for (int index = 0; index < 3; ++index) {
-                    if (heaps[index].first) draw_prop(canvas, heaps[index].second, cx + (index - 1) * slot, cy + square * 3 / 10, slot);
-                }
-            } else {
-                draw_materials(canvas, stone, bone, wood, cx, cy, half);
-            }
-            if (meat) draw_pile(canvas, true, meat, fruit ? cx - half : cx, cy, half);
-            if (fruit) draw_pile(canvas, false, fruit, meat ? cx + half : cx, cy, half);
-            if (gear) canvas.fill_rect({cx - half / 2, cy - half, half, std::max(2, half / 2)}, Color{96, 130, 160});
-            if (!pictured && (shelter || site)) canvas.rect({cx - half * 8 / 5, cy - half * 8 / 5, half * 16 / 5, half * 16 / 5}, Color{150, 110, 70}, shelter ? 2 : 1);
-            if (fire && pictured) {  // each fire flickering in its own time
-                draw_prop(canvas, Prop::Fire, cx, cy - square / 10, square * 9 / 10, static_cast<int>(SDL_GetTicks() / FLICKER_MS) + x * 7 + y * 13);
-            } else if (fire) {
-                canvas.circle(cx, cy, std::max(2, half * 7 / 10), Color{255, 120, 20});
-            }
-        }
-    }
-    {  // the night, a shadow over half the map's columns, wrapping round east to west
-        const int first = simulation_->night_start(), columns = simulation_->width() / 2;
-        for (const auto& [from, count] : {std::pair{first, std::min(columns, simulation_->width() - first)},
-                                          std::pair{0, std::max(0, first + columns - simulation_->width())}}) {
-            if (count <= 0) continue;
-            const int left = static_cast<int>(py_round(rect.x + from * board.cell_width));
-            const int right = static_cast<int>(py_round(rect.x + (from + count) * board.cell_width));
-            canvas.fill_rect({left, rect.y, right - left, rect.h}, NIGHT);
+            draw_things(canvas, x, y, static_cast<int>(py_round(rect.x + (x + 0.5) * board.cell_width)),
+                        static_cast<int>(py_round(rect.y + (y + 0.5) * board.cell_height)), board.cell_width, board.cell_height);
         }
     }
     // Each climate band named where it starts, at the left of what is seen, so the zones read without colour
@@ -1869,6 +2166,112 @@ void App::draw_ground(Canvas& canvas, const Board& board, const Rect& view) {
         canvas.text(small, HOMES[static_cast<std::size_t>(zone)], {0, 0, 0}, left + 1, top + 1);
         canvas.text(small, HOMES[static_cast<std::size_t>(zone)], {240, 244, 236}, left, top);
     }
+}
+
+bool App::draw_things(Canvas& canvas, int x, int y, int cx, int cy, double cell_w, double cell_h) {
+    const int meat = simulation_->meat_pile_at(x, y), fruit = simulation_->fruit_pile_at(x, y);
+    const int stone = simulation_->pile_at(x, y, StonePile), bone = simulation_->pile_at(x, y, BonePile), wood = simulation_->pile_at(x, y, WoodPile);
+    int gear = 0;
+    for (const PileKind kind : {BoneAxePile, ClubPile, StoneAxePile, BoneArmourPile, WoodArmourPile, BowPile}) gear += simulation_->pile_at(x, y, kind);
+    const bool fire = simulation_->fire_at(x, y) > simulation_->turn();
+    const bool shelter = simulation_->shelter_at(x, y), site = simulation_->site_at(x, y) > 0;
+    if (!meat && !fruit && !stone && !bone && !wood && !gear && !fire && !shelter && !site) return false;
+    const int half = std::max(2, static_cast<int>(py_round(std::min(cell_w, cell_h) * 0.25)));
+    // Near enough, each drawn as itself: a cabin, a stack of logs to build with, bones, logs and stones along the foot
+    // of the square, and flames; further out, simple marks.
+    const int square = static_cast<int>(std::min(cell_w, cell_h));
+    const bool pictured = square >= PROP_DETAIL;
+    if (pictured && (shelter || site)) draw_prop(canvas, shelter ? Prop::Cabin : Prop::Site, cx, cy, square);
+    if (pictured) {
+        const int slot = std::max(4, square * 2 / 5);
+        const std::array<std::pair<int, Prop>, 3> heaps{{{stone, Prop::Stones}, {bone, Prop::Bones}, {wood, Prop::Logs}}};
+        for (int index = 0; index < 3; ++index) {
+            if (heaps[index].first) draw_prop(canvas, heaps[index].second, cx + (index - 1) * slot, cy + square * 3 / 10, slot);
+        }
+    } else {
+        draw_materials(canvas, stone, bone, wood, cx, cy, half);
+    }
+    if (meat) draw_pile(canvas, true, meat, fruit ? cx - half : cx, cy, half);
+    if (fruit) draw_pile(canvas, false, fruit, meat ? cx + half : cx, cy, half);
+    if (gear) canvas.fill_rect({cx - half / 2, cy - half, half, std::max(2, half / 2)}, Color{96, 130, 160});
+    if (!pictured && (shelter || site)) canvas.rect({cx - half * 8 / 5, cy - half * 8 / 5, half * 16 / 5, half * 16 / 5}, Color{150, 110, 70}, shelter ? 2 : 1);
+    if (fire && pictured) {  // each fire flickering in its own time
+        draw_prop(canvas, Prop::Fire, cx, cy - square / 10, square * 9 / 10, static_cast<int>(SDL_GetTicks() / FLICKER_MS) + x * 7 + y * 13);
+    } else if (fire) {
+        canvas.circle(cx, cy, std::max(2, half * 7 / 10), Color{255, 120, 20});
+    }
+    return true;
+}
+
+void App::hear(const Bitzkey& agent, int px, const Rect& view, double nearness, std::vector<HeardCall>& heard) const {
+    if (!agent.alive() || agent.call == Silent || agent.call_turn != simulation_->turn()) return;
+    const double whisper = agent.spoke_alone() ? 0.25 : 1.0;  // said to one alone, beside it
+    const double loudness = whisper * CALL_VOLUME * (0.3 + 0.7 * nearness) * (0.25 + 0.75 * agent.physique(Size));
+    std::vector<int> sounds{agent.call};  // its sounds in order: its first word, its second, its message's units
+    if (agent.call >= FirstCall) {
+        for (const int sound : agent.sounds) {
+            if (sound < 0) break;
+            sounds.push_back(FirstCall + sound);
+        }
+        if (agent.call2 >= FirstCall) {
+            sounds.push_back(agent.call2);
+            for (const int sound : agent.sounds2) {
+                if (sound < 0) break;
+                sounds.push_back(FirstCall + sound);
+            }
+        }
+        if (agent.units_turn == agent.call_turn) {
+            for (int place = 0; place < agent.unit_count; ++place) {
+                const MessageUnit& unit = agent.units[static_cast<std::size_t>(place)];
+                if (unit.call < FirstCall) continue;
+                sounds.push_back(unit.call);
+                for (const int sound : unit.sounds) {
+                    if (sound < 0) break;
+                    sounds.push_back(FirstCall + sound);
+                }
+            }
+        }
+    }
+    heard.push_back({std::move(sounds), loudness, std::clamp((px - view.centerx()) / (view.w / 2.0), -1.0, 1.0)});
+}
+
+void App::draw_figure(Canvas& canvas, const Bitzkey& agent, int px, int py, int radius, double opacity, int light) {
+    draw_bitzkey(canvas, agent.dna, px, py, radius, RING_WIDTH, agent.alive(), opacity, light);
+    if (agent.species != Species::Plant) {
+        draw_hide(canvas, agent.hide, px, py, radius);
+        draw_gear(canvas, agent.weapon ? agent.weapon : agent.carried_stone > 0 ? 4 : 0, agent.armour, px, py, radius);
+        if (radius >= UI(MAP_MARKS_RADIUS) && agent.alive()) {  // near enough to see its herd's flag and the one it follows
+            const PortraitMarks marks = marks_of(agent);
+            if (marks.herd) draw_flag(canvas, *marks.herd, px, py, radius);
+            if (marks.leader) {
+                const int small = std::max(2, radius * 2 / 5);
+                draw_bitzkey(canvas, marks.leader->dna, px - radius + small / 2, py - radius + small / 2, small, 1, true);
+            }
+        }
+    }
+    if (agent.alive() && agent.leader) draw_crown(canvas, px, py, radius, agent.rank);  // recognised a leader, a star for each rank
+}
+
+void App::draw_halos(Canvas& canvas, const Bitzkey& agent, int px, int py, int radius) {
+    if ((selected_id_ && agent.identifier == *selected_id_) || (agent.alive() && graph_.selection().contains(agent.identifier))) {
+        draw_reticle(canvas, px, py, static_cast<int>(std::lround((radius + RING_WIDTH + UI(3)) * reticle_pulse())));
+    }
+    if (std::any_of(export_list_.begin(), export_list_.end(), [&](const ExportEntry& entry) { return entry.identifier == agent.identifier; })) {
+        canvas.circle(px, py, radius + RING_WIDTH + UI(6), EXPORTING, std::max(1, UI(1)));
+    }
+}
+
+SDL_Surface* App::shadow_mask(const Canvas& canvas) {
+    if (!shadow_mask_ || shadow_mask_->w != canvas.width() || shadow_mask_->h != canvas.height()) shadow_mask_ = make_surface(canvas.width(), canvas.height());
+    SDL_FillRect(shadow_mask_.get(), nullptr, 0);
+    return shadow_mask_.get();
+}
+
+SDL_Surface* App::standing(int size) {
+    Surface& picture = standing_[size];
+    if (!picture) picture = make_surface(size, size);
+    SDL_FillRect(picture.get(), nullptr, 0);
+    return picture.get();
 }
 
 void App::draw_world(Canvas& canvas) {
@@ -1888,22 +2291,23 @@ void App::draw_world(Canvas& canvas) {
     canvas.set_clip(view);  // zoomed in, only part of the map shows
     // What may show, near enough: anything further out is skipped.
     const Rect reach = view.inflate(static_cast<int>(2 * board.cell_width) + UI(20), static_cast<int>(2 * board.cell_height) + UI(20));
-    draw_ground(canvas, board, view);
-    const auto [smallest, largest] = map_dot_radii(std::min(board.cell_width, board.cell_height));  // zoomed with the map
+    const int width = simulation_->width(), height = simulation_->height();
+    const Sun sun = sun_at(sun_turn(), width, DAY_LENGTH, YEAR_LENGTH);
+    draw_ground(canvas, board, view, true, &sun);
+    const int x0 = std::max(0, static_cast<int>(std::floor((view.x - rect.x) / board.cell_width)) - 1);
+    const int x1 = std::min(width, static_cast<int>(std::ceil((view.right() - rect.x) / board.cell_width)) + 1);
+    const int y0 = std::max(0, static_cast<int>(std::floor((view.y - rect.y) / board.cell_height)) - 1);
+    const int y1 = std::min(height, static_cast<int>(std::ceil((view.bottom() - rect.y) / board.cell_height)) + 1);
+    const double cell = std::min(board.cell_width, board.cell_height);
+    const auto [smallest, largest] = map_dot_radii(cell);  // zoomed with the map
     const int least = smallest_shown(map_zoom_, 1.0, MAP_ZOOM_MAX);
-    for (const auto& agent : simulation_->agents()) {  // the way each came this turn, faint, beneath them all
-        if (!shown(*agent, least)) continue;
-        for (const auto& [x, y] : agent->trail) {
-            const int px = static_cast<int>(py_round(rect.x + (x + 0.5) * board.cell_width));
-            const int py = static_cast<int>(py_round(rect.y + (y + 0.5) * board.cell_height));
-            if ((x == agent->x && y == agent->y) || !reach.contains(px, py)) continue;
-            draw_bitzkey(canvas, agent->dna, px, py, dot_radius(agent->body[Size], largest, smallest), RING_WIDTH, agent->alive(), TRAIL_OPACITY);
-        }
-    }
+    const auto light_at = [&](double map_x, double map_y) { return sun_light(sun, map_x, map_y, width, height); };
+    const auto lit_way = [&](const SunLight& light) { return light_way(light.east, -light.north); };  // the sun's way on the screen
     int drawn = 0, hidden = 0;
     std::vector<HeardCall> heard;  // this turn's calls, from those drawn, once
     const bool hearing = map_zoom_ >= CALL_HEARING_ZOOM && simulation_->turn() != calls_heard_turn_;
     const double nearness = (map_zoom_ - CALL_HEARING_ZOOM) / (MAP_ZOOM_MAX - CALL_HEARING_ZOOM);
+    std::map<std::pair<int, int>, std::vector<const Bitzkey*>> squares;  // those to draw, by square
     for (const auto& agent : simulation_->agents()) {
         const int px = static_cast<int>(py_round(rect.x + (agent->x + 0.5) * board.cell_width));
         const int py = static_cast<int>(py_round(rect.y + (agent->y + 0.5) * board.cell_height));
@@ -1913,59 +2317,116 @@ void App::draw_world(Canvas& canvas) {
             continue;
         }
         ++drawn;
-        if (hearing && agent->alive() && agent->call != Silent && agent->call_turn == simulation_->turn() && view.contains(px, py)) {
-            const double whisper = agent->spoke_alone() ? 0.25 : 1.0;  // said to one alone, beside it
-            const double loudness = whisper * CALL_VOLUME * (0.3 + 0.7 * nearness) * (0.25 + 0.75 * agent->physique(Size));
-            std::vector<int> sounds{agent->call};  // its sounds in order: its first word, its second, its message's units
-            if (agent->call >= FirstCall) {
-                for (const int sound : agent->sounds) {
-                    if (sound < 0) break;
-                    sounds.push_back(FirstCall + sound);
-                }
-                if (agent->call2 >= FirstCall) {
-                    sounds.push_back(agent->call2);
-                    for (const int sound : agent->sounds2) {
-                        if (sound < 0) break;
-                        sounds.push_back(FirstCall + sound);
-                    }
-                }
-                if (agent->units_turn == agent->call_turn) {
-                    for (int place = 0; place < agent->unit_count; ++place) {
-                        const MessageUnit& unit = agent->units[static_cast<std::size_t>(place)];
-                        if (unit.call < FirstCall) continue;
-                        sounds.push_back(unit.call);
-                        for (const int sound : unit.sounds) {
-                            if (sound < 0) break;
-                            sounds.push_back(FirstCall + sound);
-                        }
-                    }
-                }
-            }
-            heard.push_back({std::move(sounds), loudness, (px - view.centerx()) / (view.w / 2.0)});
-        }
-        const int radius = dot_radius(agent->body[Size], largest, smallest);
-        draw_bitzkey(canvas, agent->dna, px, py, radius, RING_WIDTH, agent->alive(), corpse_opacity(*agent));
-        if (agent->species != Species::Plant) {
-            draw_hide(canvas, agent->hide, px, py, radius);
-            draw_gear(canvas, agent->weapon ? agent->weapon : agent->carried_stone > 0 ? 4 : 0, agent->armour, px, py, radius);
-            if (radius >= UI(MAP_MARKS_RADIUS) && agent->alive()) {  // near enough to see its herd's flag and the one it follows
-                const PortraitMarks marks = marks_of(*agent);
-                if (marks.herd) draw_flag(canvas, *marks.herd, px, py, radius);
-                if (marks.leader) {
-                    const int small = std::max(2, radius * 2 / 5);
-                    draw_bitzkey(canvas, marks.leader->dna, px - radius + small / 2, py - radius + small / 2, small, 1, true);
-                }
-            }
-        }
-        if (agent->alive() && agent->leader) draw_crown(canvas, px, py, radius, agent->rank);  // recognised a leader, a star for each rank
-        if ((selected_id_ && agent->identifier == *selected_id_) || (agent->alive() && graph_.selection().contains(agent->identifier))) {
-            draw_reticle(canvas, px, py, static_cast<int>(std::lround((radius + RING_WIDTH + UI(3)) * reticle_pulse())));
-        }
-        if (std::any_of(export_list_.begin(), export_list_.end(),
-                        [&](const ExportEntry& entry) { return entry.identifier == agent->identifier; })) {
-            canvas.circle(px, py, radius + RING_WIDTH + UI(6), EXPORTING, std::max(1, UI(1)));
+        if (hearing && view.contains(px, py)) hear(*agent, px, view, nearness, heard);
+        squares[{agent->x, agent->y}].push_back(agent.get());
+    }
+    struct Placed {
+        const Bitzkey* agent;
+        int x, y, reach;
+        SunLight light;
+    };
+    std::vector<Placed> placed;  // each square's in rings round its largest, so none hides another
+    for (auto& [square, members] : squares) {
+        std::stable_sort(members.begin(), members.end(), [](const Bitzkey* a, const Bitzkey* b) { return a->body[Size] > b->body[Size]; });
+        std::vector<int> reaches;
+        for (const Bitzkey* agent : members) reaches.push_back(dot_radius(agent->body[Size], largest, smallest) + RING_WIDTH);
+        const std::vector<std::pair<double, double>> places = ring_places(reaches);
+        const double centre_x = rect.x + (square.first + 0.5) * board.cell_width, centre_y = rect.y + (square.second + 0.5) * board.cell_height;
+        const SunLight light = light_at(square.first + 0.5, square.second + 0.5);
+        for (std::size_t index = 0; index < members.size(); ++index) {
+            placed.push_back({members[index], static_cast<int>(std::lround(centre_x + places[index].first)),
+                              static_cast<int>(std::lround(centre_y + places[index].second)), reaches[index], light});
         }
     }
+    // Shadows, all drawn at once so where they cross the ground is no darker: away from the sun, as long as it is low.
+    {
+        SDL_Surface* mask = shadow_mask(canvas);
+        Canvas shade(mask);
+        shade.set_clip(view);
+        bool any = false;
+        const auto away = [](const SunLight& light, double tall, double& way_x, double& way_y) {  // the shadow's reach on the screen
+            const double length = shadow_length(light) * tall, flat = std::hypot(light.east, light.north);
+            if (length <= 0.5 || flat <= 0) return false;
+            way_x = -light.east / flat * length;
+            way_y = light.north / flat * length;
+            return true;
+        };
+        const auto alpha = [](const SunLight& light) { return static_cast<std::uint8_t>(SHADOW_ALPHA * daylight(light.rise)); };
+        const auto block = [&](int x, int y, double share, double tall) {  // a square's worth, `share` of it across, `tall` high
+            const SunLight light = light_at(x + 0.5, y + 0.5);
+            double way_x = 0, way_y = 0;
+            if (!away(light, tall, way_x, way_y)) return;
+            const double half = cell * share / 2, mid_x = rect.x + (x + 0.5) * board.cell_width, mid_y = rect.y + (y + 0.5) * board.cell_height;
+            shade.polygon(swept_square(mid_x, mid_y, half, way_x, way_y), Color{0, 0, 0, alpha(light)});
+            any = true;
+        };
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                const int relief = simulation_->relief_at(x, y);
+                if (relief == 1) block(x, y, 1.0, RIDGE_TALL * cell);
+                else if (relief == 2) block(x, y, 1.0, THICKET_TALL * cell);
+                if (simulation_->shelter_at(x, y)) block(x, y, 0.8, 0.7 * cell);
+                else if (simulation_->site_at(x, y) > 0) block(x, y, 0.7, 0.3 * cell);
+                else if (simulation_->meat_pile_at(x, y) || simulation_->fruit_pile_at(x, y)) block(x, y, 0.5, 0.2 * cell);
+            }
+        }
+        for (const Placed& one : placed) {
+            double way_x = 0, way_y = 0;
+            if (!away(one.light, one.reach * 2.0 * corpse_opacity(*one.agent), way_x, way_y)) continue;
+            shade.polygon(capsule(one.x, one.y, one.x + way_x, one.y + way_y, one.reach * 0.85), Color{0, 0, 0, alpha(one.light)});
+            any = true;
+        }
+        if (any) canvas.blit(mask, 0, 0);
+    }
+    for (const auto& agent : simulation_->agents()) {  // the way each came this turn, faint, beneath them all
+        if (!shown(*agent, least)) continue;
+        for (const auto& [x, y] : agent->trail) {
+            const int px = static_cast<int>(py_round(rect.x + (x + 0.5) * board.cell_width));
+            const int py = static_cast<int>(py_round(rect.y + (y + 0.5) * board.cell_height));
+            if ((x == agent->x && y == agent->y) || !reach.contains(px, py)) continue;
+            draw_bitzkey(canvas, agent->dna, px, py, dot_radius(agent->body[Size], largest, smallest), RING_WIDTH, agent->alive(), TRAIL_OPACITY,
+                         lit_way(light_at(x + 0.5, y + 0.5)));
+        }
+    }
+    map_hits_.clear();
+    for (const Placed& one : placed) {
+        draw_figure(canvas, *one.agent, one.x, one.y, one.reach - RING_WIDTH, corpse_opacity(*one.agent), lit_way(one.light));
+        if (one.agent->alive()) map_hits_.push_back({one.x, one.y, one.reach, one.agent->identifier});
+    }
+    // The light over it all: full by day, a dim blue by night, warm at dawn and dusk; finer where squares are large.
+    {
+        const int split = std::clamp(static_cast<int>(cell / 8), 1, 6);
+        const double part_w = board.cell_width / split, part_h = board.cell_height / split;
+        for (int y = y0; y < y1; ++y) {
+            for (int sy = 0; sy < split; ++sy) {
+                const int top = static_cast<int>(py_round(rect.y + y * board.cell_height + sy * part_h));
+                const int bottom = static_cast<int>(py_round(rect.y + y * board.cell_height + (sy + 1) * part_h));
+                for (int x = x0; x < x1; ++x) {
+                    for (int sx = 0; sx < split; ++sx) {
+                        const SunLight light = light_at(x + (sx + 0.5) / split, y + (sy + 0.5) / split);
+                        const double day = daylight(light.rise), glow = twilight(light.rise);
+                        if (day >= 1 && glow <= 0) continue;
+                        const int left = static_cast<int>(py_round(rect.x + x * board.cell_width + sx * part_w));
+                        const int right = static_cast<int>(py_round(rect.x + x * board.cell_width + (sx + 1) * part_w));
+                        const Rect part{left, top, right - left, bottom - top};
+                        if (day < 1) canvas.fill_rect(part, Color{NIGHT_TINT.r, NIGHT_TINT.g, NIGHT_TINT.b, static_cast<std::uint8_t>(NIGHT_DARK * (1 - day))});
+                        if (glow > 0) canvas.fill_rect(part, Color{255, 128, 48, static_cast<std::uint8_t>(TWILIGHT_GLOW * glow)});
+                    }
+                }
+            }
+        }
+        for (int y = y0; y < y1; ++y) {  // fires glow round them, by night
+            for (int x = x0; x < x1; ++x) {
+                if (simulation_->fire_at(x, y) <= simulation_->turn()) continue;
+                const double night = 1 - daylight(light_at(x + 0.5, y + 0.5).rise);
+                if (night > 0.02) {
+                    canvas.glow(rect.x + (x + 0.5) * board.cell_width, rect.y + (y + 0.5) * board.cell_height, std::max(6.0, FIRE_GLOW * cell), FIRELIGHT,
+                                FIRE_GLOW_STRENGTH * night);
+                }
+            }
+        }
+    }
+    for (const Placed& one : placed) draw_halos(canvas, *one.agent, one.x, one.y, one.reach - RING_WIDTH);
     if (marquee_from_) {  // the marquee being drawn
         const auto [start_x, start_y, adding] = *marquee_from_;
         int mouse_x = 0, mouse_y = 0;
@@ -1977,11 +2438,11 @@ void App::draw_world(Canvas& canvas) {
             canvas.rect(box, {245, 238, 206}, 1);
         }
     }
-    for (int x = 0; x <= simulation_->width(); x += 10) {
+    for (int x = 0; x <= width; x += 10) {
         const int px = static_cast<int>(py_round(rect.x + x * board.cell_width));
         canvas.line(px, rect.y, px, rect.bottom(), GRID);
     }
-    for (int y = 0; y <= simulation_->height(); y += 10) {
+    for (int y = 0; y <= height; y += 10) {
         const int py = static_cast<int>(py_round(rect.y + y * board.cell_height));
         canvas.line(rect.x, py, rect.right(), py, GRID);
     }
