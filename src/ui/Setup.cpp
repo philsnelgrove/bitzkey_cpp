@@ -382,6 +382,9 @@ SetupScreen::Layout SetupScreen::layout() const {
     const int settings = static_cast<int>(SETTINGS.size());
     places.card = Rect{0, 0, UI(640), UI(110 + settings * ROW_HEIGHT + IMPORT_HEIGHT + 110)}.center_at(window_.width() / 2,
                                                                                                          window_.height() / 2);
+    // Taller than the window, it moves down to show its heading, using the room below its buttons (they sit UI(42) above
+    // its foot), but never so far that they are cut off.
+    places.card.y = std::max(places.card.y, std::min(UI(8), window_.height() - places.card.h + UI(36)));
     const Rect& card = places.card;
     for (int index = 0; index < settings; ++index) {
         places.rows.push_back({card.x + UI(20), card.y + UI(104 + index * ROW_HEIGHT), card.w - UI(40), UI(ROW_HEIGHT - 6)});
