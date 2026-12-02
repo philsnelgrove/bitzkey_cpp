@@ -5802,25 +5802,108 @@ TEST_CASE("one who sees the caller it hears may read what it meant, by its intel
     caller.has_last_senses = true;
     caller.last_call = FirstCall;
     caller.last_choice = Hunt;
+    caller.intent = WishEat;
+    caller.point = 0;  // the first outside thing
+    caller.point_turn = simulation.turn() - 1;
     listener.last_senses = simulation.sense(listener).senses;
     listener.has_last_senses = true;
     listener.heard_from = caller.identifier;
     listener.heard_turn = simulation.turn();
-    const auto call_value = [&] { return listener.brain->values(caller.last_senses)[call_output(FirstCall)]; };
-    const double before = call_value();
+    const auto call_value = [&] { return listener.brain->values(listener.last_senses)[call_output(FirstCall)]; };
+    const auto intent_value = [&] { return listener.brain->values(listener.last_senses)[WISH + WishEat]; };
+    const auto point_value = [&] { return listener.brain->values(listener.last_senses)[POINT + 0]; };
+    const double before_call = call_value();
+    const double before_intent = intent_value();
+    const double before_point = point_value();
     listener.mind[Intellect] = 0.0;  // none of it, however plainly seen
-    simulation.read_body_language(listener, 1.0, before + 5.0, 0.05);
-    CHECK(call_value() == doctest::Approx(before));
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
+    CHECK(call_value() == doctest::Approx(before_call));
+    CHECK(intent_value() == doctest::Approx(before_intent));
+    CHECK(point_value() == doctest::Approx(before_point));
     const double chance = BODY_LANGUAGE;
     BODY_LANGUAGE = 1.0;  // read whenever seen, at any intellect
     listener.mind[Intellect] = 7.0;
     listener.x = 25;  // out of sight: only heard
-    simulation.read_body_language(listener, 1.0, before + 5.0, 0.05);
-    CHECK(call_value() == doctest::Approx(before));
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
+    CHECK(call_value() == doctest::Approx(before_call));
+    CHECK(intent_value() == doctest::Approx(before_intent));
+    CHECK(point_value() == doctest::Approx(before_point));
     listener.x = 12;  // seen
-    simulation.read_body_language(listener, 1.0, before + 5.0, 0.05);
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
     BODY_LANGUAGE = chance;
-    CHECK(call_value() > before);  // learnt to make the call where the caller made it
+    CHECK(call_value() > before_call);  // learnt to make the call where the caller made it
+    CHECK(intent_value() > before_intent);  // learnt what the caller wanted
+    CHECK(point_value() > before_point);  // learnt what the caller pointed at
+}
+
+TEST_CASE("intent alone, without pointing, is read through body language") {
+    const int gpu = USE_GPU;
+    USE_GPU = 0;  // its lessons learnt at once, on the CPU
+    Simulation simulation = world(30);
+    USE_GPU = gpu;
+    Bitzkey& caller = simulation.add_agent(encode_dna(Species::Predator, {{"size", 3}}), 10, 10);
+    Bitzkey& listener = simulation.add_agent(encode_dna(Species::Predator, {{"size", 3}, {"sight", 4}}), 12, 10);
+    simulation.index_cells();
+    caller.last_senses = simulation.sense(caller).senses;
+    caller.has_last_senses = true;
+    caller.last_call = FirstCall;
+    caller.last_choice = Hunt;
+    caller.intent = WishEat;
+    listener.last_senses = simulation.sense(listener).senses;
+    listener.has_last_senses = true;
+    listener.heard_from = caller.identifier;
+    listener.heard_turn = simulation.turn();
+    const auto call_value = [&] { return listener.brain->values(listener.last_senses)[call_output(FirstCall)]; };
+    const auto intent_value = [&] { return listener.brain->values(listener.last_senses)[WISH + WishEat]; };
+    const double before_call = call_value();
+    const double before_intent = intent_value();
+    listener.mind[Intellect] = 0.0;
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
+    CHECK(call_value() == doctest::Approx(before_call));
+    CHECK(intent_value() == doctest::Approx(before_intent));
+    const double chance = BODY_LANGUAGE;
+    BODY_LANGUAGE = 1.0;
+    listener.mind[Intellect] = 7.0;
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
+    BODY_LANGUAGE = chance;
+    CHECK(call_value() > before_call);
+    CHECK(intent_value() > before_intent);  // learnt what the caller wanted, without any point
+}
+
+TEST_CASE("pointing alone, without intent, is read through body language") {
+    const int gpu = USE_GPU;
+    USE_GPU = 0;  // its lessons learnt at once, on the CPU
+    Simulation simulation = world(30);
+    USE_GPU = gpu;
+    Bitzkey& caller = simulation.add_agent(encode_dna(Species::Predator, {{"size", 3}}), 10, 10);
+    Bitzkey& listener = simulation.add_agent(encode_dna(Species::Predator, {{"size", 3}, {"sight", 4}}), 12, 10);
+    simulation.index_cells();
+    caller.last_senses = simulation.sense(caller).senses;
+    caller.has_last_senses = true;
+    caller.last_call = FirstCall;
+    caller.last_choice = Hunt;
+    caller.intent = -1;  // no intent
+    caller.point = 0;  // the first outside thing
+    caller.point_turn = simulation.turn() - 1;
+    listener.last_senses = simulation.sense(listener).senses;
+    listener.has_last_senses = true;
+    listener.heard_from = caller.identifier;
+    listener.heard_turn = simulation.turn();
+    const auto call_value = [&] { return listener.brain->values(listener.last_senses)[call_output(FirstCall)]; };
+    const auto point_value = [&] { return listener.brain->values(listener.last_senses)[POINT + 0]; };
+    const double before_call = call_value();
+    const double before_point = point_value();
+    listener.mind[Intellect] = 0.0;
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
+    CHECK(call_value() == doctest::Approx(before_call));
+    CHECK(point_value() == doctest::Approx(before_point));
+    const double chance = BODY_LANGUAGE;
+    BODY_LANGUAGE = 1.0;
+    listener.mind[Intellect] = 7.0;
+    simulation.read_body_language(listener, 1.0, before_call + 5.0, 0.05);
+    BODY_LANGUAGE = chance;
+    CHECK(call_value() > before_call);
+    CHECK(point_value() > before_point);  // learnt what the caller pointed at, without any intent
 }
 
 TEST_CASE("the call it made is pictured too, so foresight learns what follows a call; what it meant is read from its brain") {
@@ -6503,7 +6586,7 @@ TEST_CASE("influence: deafened senses hear nothing; a call that moved a hearer i
     simulation.credit_callers({&caller, &hearer}, {0.0, 0.0});
     CHECK(caller.influence_hearers == 1);
     CHECK(caller.influence_credit == doctest::Approx(0.4));
-    CHECK(caller.reward == doctest::Approx(INFLUENCE_JOY * 0.4 * caller.feeling(Sociability) * caller.value(TalkValue)));
+    CHECK(caller.reward == doctest::Approx(INFLUENCE_JOY * 0.4 * SOCIAL_SCALE * (0.5 + hearer.feeling(Sociability)) * (0.5 + caller.feeling(Sociability)) * (0.5 + hearer.intelligence()) * (0.5 + caller.intelligence()) * caller.value(TalkValue)));
     CHECK(simulation.influence_tally()[static_cast<std::size_t>(Species::Omnivore)].moved == 1);
     hearer.influence_turn = now - 5;  // a choice it made before: nothing
     simulation.credit_callers({&caller, &hearer}, {0.0, 0.0});
@@ -6622,7 +6705,7 @@ TEST_CASE("order agreement: a hearer's agreement with its habit of hearing is cr
     simulation.credit_callers({&caller, &hearer}, {0.0, 0.0});
     CHECK(caller.order_hearers == 1);
     CHECK(caller.order_credit == doctest::Approx(-0.5));
-    CHECK(caller.reward == doctest::Approx(ORDER_JOY * -0.5 * caller.feeling(Sociability) * caller.value(TalkValue)));
+    CHECK(caller.reward == doctest::Approx(ORDER_JOY * -0.5 * SOCIAL_SCALE * (0.5 + hearer.feeling(Sociability)) * (0.5 + caller.feeling(Sociability)) * (0.5 + hearer.intelligence()) * (0.5 + caller.intelligence()) * caller.value(TalkValue)));
     hearer.order_from = caller.identifier + 1;  // heard from another: nothing to this one
     simulation.credit_callers({&caller, &hearer}, {0.0, 0.0});
     CHECK(caller.order_credit == 0.0);
