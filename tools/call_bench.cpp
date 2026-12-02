@@ -101,6 +101,16 @@ struct Options {
     double crowd_keep = 0.0;  // --crowd-keep r: surroundings per brain, redrawn with chance r a trial (0: fresh each time)
     double crowd = 0.0;  // --crowd c: every brain senses each thing in view with chance c, at a random closeness (the news at 1)
     bool echo_blind = false, echo_even = false, echo_odds = false;
+    // --cue-desire d: sounds as cues of desire, no meaning given. Each listener keeps its own fading tally (--lexicon-keep)
+    // of which fact paid it (its action fitted the fact and it gained) just after it heard each first sound. Hearing that
+    // sound again, it wants the fact the sound most often came before: an urge toward that action of d x how sure the
+    // tally is, and reaching it (the fact was there) a joy of as much. --cue-blind 1, the control: tallied against a fact
+    // at random.
+    double cue_desire = 0.0;
+    bool cue_blind = false;
+    // --listener-sees s: chance a listener ever comes to see what a call was about, so its foresight learns it (1: always,
+    // as before). --look l: "what was that?": hearing a call, a listener goes to look with chance l, and sees.
+    double listener_sees = 1.0, look = 0.0;
 };
 
 constexpr int FACT_SENSES[] = {SenseThreatCloseness, SenseCarrionCloseness, SenseHerdSuccess, SenseHerdFailure};
@@ -213,6 +223,9 @@ Result run(const Options& o, std::uint64_t seed) {
         for (int& c : species) c = FirstCall + static_cast<int>(rng.randbelow(static_cast<std::uint64_t>(CALL_OPTIONS - FirstCall)));
         for (auto& c : cue) c = species;
     }
+    std::vector<std::vector<std::vector<double>>> cue_tally(brains.size(),
+        std::vector<std::vector<double>>(CALL_COUNT, std::vector<double>(static_cast<std::size_t>(o.facts), 0.0)));
+    long looks = 0;
     const auto age = [&](int who) {  // one more call made or heard; at the end of its life, a child takes its place
         if (o.life <= 0 || ++lived[static_cast<std::size_t>(who)] < o.life) return;
         const int count = static_cast<int>(brains.size());
@@ -232,6 +245,7 @@ Result run(const Options& o, std::uint64_t seed) {
             for (std::size_t s = 0; s < child.first.size(); ++s) child.first[s] = o.lexicon_inherit * parent.first[s];
             for (std::size_t s = 0; s < child.second.size(); ++s) child.second[s] = o.lexicon_inherit * parent.second[s];
         }
+        for (auto& row : cue_tally[static_cast<std::size_t>(who)]) std::fill(row.begin(), row.end(), 0.0);  // its own life's cues
         cue[static_cast<std::size_t>(who)] = cue[static_cast<std::size_t>(first)];
         for (int& c : cue[static_cast<std::size_t>(who)])
             if (o.tilt > 0 && rng.random() < o.tilt_drift) c = FirstCall + static_cast<int>(rng.randbelow(static_cast<std::uint64_t>(CALL_OPTIONS - FirstCall)));
@@ -534,6 +548,21 @@ Result run(const Options& o, std::uint64_t seed) {
             if (o.vocab > 0 && heard_word >= 0) read_word(heard, listening, heard_word);
             Brain& listener = brains[static_cast<std::size_t>(listening)];
             const Values listened = listener.values(heard);
+            int heard_first = -1;  // the first calling voice's first sound, 0..4
+            for (std::size_t v = 0; v < voices.size() && !o.deaf; ++v)
+                if (outs[v] - ACTION_COUNT >= FirstCall) { heard_first = outs[v] - ACTION_COUNT - FirstCall; break; }
+            int wanted = -1;  // --cue-desire: the fact this sound has most often come before, for this listener
+            double want = 0.0;
+            if (o.cue_desire > 0 && heard_first >= 0) {
+                const auto& row = cue_tally[static_cast<std::size_t>(listening)][static_cast<std::size_t>(heard_first)];
+                double total = 0.0, top = 0.0;
+                for (int k = 0; k < o.facts; ++k) {
+                    total += row[static_cast<std::size_t>(k)];
+                    if (row[static_cast<std::size_t>(k)] > top) { top = row[static_cast<std::size_t>(k)]; wanted = k; }
+                }
+                if (total > 0) want = o.cue_desire * top / total * std::min(1.0, total / 5.0);
+                else wanted = -1;
+            }
             double heed = 0.0;
             if (o.heeded > 0) {  // the listener's foresight with these calls, against with no call heard
                 Senses quiet = heard;
@@ -548,9 +577,18 @@ Result run(const Options& o, std::uint64_t seed) {
                     heed += (std::abs(hushed[fact_output(k)] - truth) - std::abs(listened[fact_output(k)] - truth)) / o.facts;
                 }
             }
-            const int action = pick(listened, actions, rng);
+            Values urged = listened;
+            if (wanted >= 0) urged[static_cast<std::size_t>(wanted)] += want;  // the pull of wanting
+            const int action = pick(urged, actions, rng);
             const double gained = news && action == fact ? o.reward : 0.0;
-            listener.learn(heard, action, gained, rate);
+            const double joy = wanted >= 0 && action == wanted && gained > 0 ? want : 0.0;  // what it wanted, found
+            listener.learn(heard, action, gained + joy, rate);
+            if (o.cue_desire > 0 && heard_first >= 0 && gained > 0) {  // this sound came before something good
+                auto& row = cue_tally[static_cast<std::size_t>(listening)][static_cast<std::size_t>(heard_first)];
+                for (double& t : row) t *= o.lexicon_keep;
+                const int about = o.cue_blind ? static_cast<int>(rng.randbelow(static_cast<std::uint64_t>(o.facts))) : fact;
+                row[static_cast<std::size_t>(about)] += 1.0;
+            }
             bool any_call = false, seer_called = false;
             chances += static_cast<long>(voices.size());
             for (std::size_t v = 0; v < voices.size(); ++v) {
@@ -560,7 +598,9 @@ Result run(const Options& o, std::uint64_t seed) {
                 ++calls_made;
                 calls_blind += !saw[v];
             }
-            if (o.predict > 0) {
+            const bool looked = any_call && o.look > 0 && rng.random() < o.look;  // "what was that?"
+            if (looked) ++looks;
+            if (o.predict > 0 && (looked || o.listener_sees >= 1 || rng.random() < o.listener_sees)) {
                 for (int k = 0; k < o.facts; ++k)
                     listener.learn(heard, fact_output(k), news && k == fact ? 1.0 : 0.0, rate * FORESIGHT_LEARNING * o.predict * (any_call ? o.listen_rate : 1.0));
             }
@@ -778,6 +818,10 @@ int main(int argc, char** argv) {
         else if (key == "--predict") o.predict = std::stod(value);
         else if (key == "--influence") o.influence = std::stod(value);
         else if (key == "--call-temperature") o.call_temperature = std::stod(value);
+        else if (key == "--cue-desire") o.cue_desire = std::stod(value);
+        else if (key == "--cue-blind") o.cue_blind = value != "0";
+        else if (key == "--listener-sees") o.listener_sees = std::stod(value);
+        else if (key == "--look") o.look = std::stod(value);
         else { std::fprintf(stderr, "unknown option %s\n", key.c_str()); return 2; }
     }
     if (o.heeded > 0 && o.voices < 2 && o.seen >= 1) { std::fprintf(stderr, "--heeded needs --voices 2+ or --seen < 1\n"); return 2; }
