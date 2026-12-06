@@ -23,7 +23,7 @@ constexpr double GAP = 0.012;  // seconds between one sound of a call and the ne
 
 SDL_AudioDeviceID device = 0;
 std::vector<float> click;
-std::array<std::vector<float>, CALL_OPTIONS> calls;  // each call's sound, none for silence
+std::array<std::array<std::vector<float>, CALL_OPTIONS>, CALL_VOICES> calls;  // each voice's sound of each call, none for silence
 const SDL_Surface* frame = nullptr;
 std::vector<Rect> drawing, shown;  // the buttons of the frame being drawn, and of the one last shown
 std::mutex buttons;                // presses are heard as events arrive
@@ -96,7 +96,7 @@ std::vector<float> click_sound(int rate) {
     return samples;
 }
 
-std::vector<float> call_sound(int call, int rate) {
+std::vector<float> call_sound(int call, int rate, int voice) {
     if (call <= Silent || call >= CALL_OPTIONS) return {};
     // The alert, a sharp double yelp; then the five: a rising chirp, a low hoot, a warbling trill, a croak, and a
     // falling whistle.
@@ -144,6 +144,17 @@ std::vector<float> call_sound(int call, int rate) {
                 envelope = std::sin(std::numbers::pi * share);
                 break;
         }
+        if (voice == MooVoice) {  // the same sound, low, full and swelling, as a moo
+            pitch = std::max(110.0, pitch * 0.4) * (1 + 0.12 * std::sin(std::numbers::pi * share));
+            envelope = std::sqrt(std::max(0.0, envelope));
+            harmonics = std::max(harmonics, 0.5) + 0.3;
+            rasp *= 0.3;
+        } else if (voice == GrowlVoice) {  // the same sound, low, rough and fluttering, as a growl
+            pitch = std::max(90.0, pitch * 0.5);
+            envelope *= 0.65 + 0.35 * std::sin(2 * std::numbers::pi * 32 * time);
+            harmonics = std::max(harmonics, 0.6) + 0.4;
+            rasp = std::max(rasp, 0.45);
+        }
         phase += 2 * std::numbers::pi * pitch / rate;  // its pitch as it was: only its length is shortened
         noise = noise * 1664525u + 1013904223u;
         const double hiss = static_cast<double>(noise >> 8) / (1u << 24) * 2 - 1;
@@ -166,7 +177,11 @@ void start_sounds() {
     device = SDL_OpenAudioDevice(nullptr, 0, &wanted, nullptr, 0);
     if (!device) return;
     click = click_sound(RATE);
-    for (int call = 0; call < CALL_OPTIONS; ++call) calls[static_cast<std::size_t>(call)] = call_sound(call, RATE);
+    for (int voice = 0; voice < CALL_VOICES; ++voice) {
+        for (int call = 0; call < CALL_OPTIONS; ++call) {
+            calls[static_cast<std::size_t>(voice)][static_cast<std::size_t>(call)] = call_sound(call, RATE, voice);
+        }
+    }
     SDL_PauseAudioDevice(device, 0);
     SDL_AddEventWatch(heard, nullptr);
 }
@@ -200,7 +215,8 @@ void calls_heard(std::span<const HeardCall> heard_calls) {
         std::size_t wait = 0;
         for (const int sound : call.sounds) {
             if (sound <= Silent || sound >= CALL_OPTIONS) continue;
-            const std::vector<float>& samples = calls[static_cast<std::size_t>(sound)];
+            const std::size_t voice = static_cast<std::size_t>(std::clamp(call.voice, 0, CALL_VOICES - 1));
+            const std::vector<float>& samples = calls[voice][static_cast<std::size_t>(sound)];
             voices.push_back({&samples, 0, static_cast<float>(loudness * std::cos(angle)), static_cast<float>(loudness * std::sin(angle)), wait, which});
             wait += samples.size() + static_cast<std::size_t>(GAP * RATE);
         }
