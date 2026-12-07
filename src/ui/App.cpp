@@ -2233,7 +2233,7 @@ void App::hear(const Bitzkey& agent, int px, const Rect& view, double nearness, 
         }
     }
     const int voice = agent.species == Species::Predator ? GrowlVoice : agent.species == Species::Omnivore ? MooVoice : PlainVoice;
-    heard.push_back({std::move(sounds), loudness, std::clamp((px - view.centerx()) / (view.w / 2.0), -1.0, 1.0), voice});
+    heard.push_back({std::move(sounds), loudness, std::clamp((px - view.centerx()) / (view.w / 2.0), -1.0, 1.0), voice, static_cast<double>(agent.trait(Size))});
 }
 
 void App::draw_figure(Canvas& canvas, const Bitzkey& agent, int px, int py, int radius, double opacity, int light) {

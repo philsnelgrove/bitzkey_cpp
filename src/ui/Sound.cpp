@@ -1,5 +1,7 @@
 #include "ui/Sound.hpp"
 
+#include "core/Genome.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -35,6 +37,8 @@ struct Voice {
     float left = 1.0f, right = 1.0f;
     std::size_t wait = 0;  // samples still to wait before it starts, its call's sounds before it
     int call = -1;         // which heard call it is a sound of, to count the calls sounding
+    double step = 1.0;     // samples read per sample played: above 1 higher and quicker, below 1 lower and slower
+    double place = 0.0;    // how far through, read between samples when its step isn't 1
 };
 std::vector<Voice> voices;  // guarded by the device's lock, as the mixer reads them
 
@@ -46,9 +50,14 @@ void SDLCALL mix(void*, Uint8* stream, int bytes) {
         const std::vector<float>& samples = *voice.samples;
         const std::size_t waited = std::min(voice.wait, frames);
         voice.wait -= waited;
-        for (std::size_t index = waited; index < frames && voice.at < samples.size(); ++index, ++voice.at) {
-            out[2 * index] += samples[voice.at] * voice.left;
-            out[2 * index + 1] += samples[voice.at] * voice.right;
+        for (std::size_t index = waited; index < frames && voice.at < samples.size(); ++index) {
+            const std::size_t next = std::min(voice.at + 1, samples.size() - 1);
+            const float between = static_cast<float>(voice.place - static_cast<double>(voice.at));
+            const float sample = samples[voice.at] + (samples[next] - samples[voice.at]) * between;
+            out[2 * index] += sample * voice.left;
+            out[2 * index + 1] += sample * voice.right;
+            voice.place += voice.step;
+            voice.at = static_cast<std::size_t>(voice.place);
         }
     }
     std::erase_if(voices, [](const Voice& voice) { return voice.at >= voice.samples->size(); });
@@ -94,6 +103,10 @@ std::vector<float> click_sound(int rate) {
         samples[static_cast<std::size_t>(index)] = static_cast<float>(0.3 * (0.6 * click + beep) * fade);
     }
     return samples;
+}
+
+double call_pitch(double size) {
+    return std::pow(2.0, (PITCH_SIZE - std::clamp(size, 0.0, static_cast<double>(TRAIT_MAX))) * PITCH_STEP / 12.0);
 }
 
 std::vector<float> call_sound(int call, int rate, int voice) {
@@ -217,8 +230,9 @@ void calls_heard(std::span<const HeardCall> heard_calls) {
             if (sound <= Silent || sound >= CALL_OPTIONS) continue;
             const std::size_t voice = static_cast<std::size_t>(std::clamp(call.voice, 0, CALL_VOICES - 1));
             const std::vector<float>& samples = calls[voice][static_cast<std::size_t>(sound)];
-            voices.push_back({&samples, 0, static_cast<float>(loudness * std::cos(angle)), static_cast<float>(loudness * std::sin(angle)), wait, which});
-            wait += samples.size() + static_cast<std::size_t>(GAP * RATE);
+            const double step = call_pitch(call.size);
+            voices.push_back({&samples, 0, static_cast<float>(loudness * std::cos(angle)), static_cast<float>(loudness * std::sin(angle)), wait, which, step});
+            wait += static_cast<std::size_t>(std::ceil(static_cast<double>(samples.size()) / step)) + static_cast<std::size_t>(GAP * RATE);
         }
         ++calls_on;
     }

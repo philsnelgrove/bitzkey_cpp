@@ -32,12 +32,18 @@ std::vector<float> click_sound(int rate);
 // -1 at its left edge to 1 at its right.
 // Each species calls with the same five sounds in its own voice: grazers as they were, omnivores lower and fuller,
 // like a moo, predators lower and rougher, like a growl.
+// Its body size sets its pitch (the user's design): the sounds as made are a size-4 animal's; each size larger
+// PITCH_STEP semitones lower and slower, each smaller as much higher and quicker.
+constexpr double PITCH_SIZE = 4.0, PITCH_STEP = 2.0;
+// How much quicker than as made a caller of this size sounds: 1 at PITCH_SIZE, below 1 larger, above 1 smaller.
+double call_pitch(double size);
 enum CallVoice { PlainVoice, MooVoice, GrowlVoice, CALL_VOICES };
 struct HeardCall {
     std::vector<int> sounds;
     double loudness = 0.0;
     double pan = 0.0;
     int voice = PlainVoice;
+    double size = PITCH_SIZE;  // the caller's body size as it is now, 0 to TRAIT_MAX: its pitch (see call_pitch)
 };
 // Played at once, the loudest first, as many as can sound together: each call's sounds one after another, short
 // enough that both words and the units after them are heard within a turn.
