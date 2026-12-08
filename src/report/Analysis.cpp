@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace bitzkey::report {
 
@@ -29,6 +30,17 @@ constexpr double HUNGRY = 0.75;  // of a full hunger, or stamina, of 100
 constexpr double FULL = 100;
 constexpr double FRAIL = 0.5;
 constexpr double OFF_HOME = 0.5;  // a herd this far from its home temperature is away from home
+// The language: a split of hearers is told as standing out at this z or beyond, with at least this many on each side.
+constexpr double STANDS_OUT = 3.0;
+constexpr double FEW_HEARERS = 30;
+// The other routes, shown as they are: each one world-wide (the per-cell and per-animal routes need one picked). Lists
+// are cut to so many rows, and a section to so many lines.
+constexpr std::array<const char*, 20> MORE_ROUTES = {"goals", "values", "society", "regard", "opinions", "culture", "terrain",
+                                                     "talk", "tellings", "gifts", "towns", "lands", "call_meanings", "intent",
+                                                     "informed", "eavesdrop", "grass", "seeds?limit=200", "bodies?limit=200", "watch"};
+constexpr std::size_t LIST_ROWS = 20;
+constexpr std::size_t SECTION_LINES = 600;
+constexpr int DEEPEST = 6;
 
 std::string format(const char* pattern, auto... values) {
     char buffer[512];
@@ -744,6 +756,199 @@ Section rules(const World& world) {
     return section;
 }
 
+// ---- the language ----
+
+// Recognised against not, from two {hearers, met_share}: the cells of a row, and its z (0 when too few).
+struct Split {
+    double heard = 0, met = 0, unheard = 0, unmet = 0;
+    double z() const {
+        if (heard < FEW_HEARERS || unheard < FEW_HEARERS) return 0.0;
+        const double p1 = met / heard, p2 = unmet / unheard, pooled = (met + unmet) / (heard + unheard);
+        const double spread = std::sqrt(std::max(pooled * (1 - pooled), 1e-9) * (1 / heard + 1 / unheard));
+        return (p1 - p2) / spread;
+    }
+};
+
+Split split_of(const Json& node) {
+    Split split;
+    if (!node.is_object()) return split;
+    for (auto [part, heard, met] : {std::tuple{"recognised", &split.heard, &split.met}, std::tuple{"not_recognised", &split.unheard, &split.unmet}}) {
+        if (!node.contains(part)) continue;
+        *heard = number_in(node[part], "hearers");
+        *met = *heard * number_in(node[part], "met_share");
+    }
+    return split;
+}
+
+void split_row(std::vector<std::string>& lines, const std::string& name, const Split& split) {
+    if (split.heard + split.unheard <= 0) return;
+    const auto share = [](double met, double heard) { return heard > 0 ? number(met / heard, 3) : std::string(""); };
+    const double z = split.z();
+    lines.push_back(row({name, number(split.heard, 0), share(split.met, split.heard), number(split.unheard, 0), share(split.unmet, split.unheard),
+                         z != 0.0 ? format("%+.1f", z) : std::string("")}));
+}
+
+Section language(const World& world, Findings& findings) {
+    Section section{"Language", {}};
+    auto& lines = section.lines;
+    const Json& language = world.language;
+    if (!language.is_object() || !language.contains("species")) {
+        lines.push_back("The probe gave no language.");
+        return section;
+    }
+    lines.push_back("Words for wishes: who holds one for each wish, and whether hearers who recognise a caller's word meet its wish more "
+                    "often than those who don't (met share), split by how it was said, whose it was, and the hearer's trust in the caller. "
+                    "Hearers are counted since the world was loaded; z is recognised against not, beyond 3 standing out.");
+    for (const char* species : ANIMAL_NAMES) {
+        if (!language["species"].contains(species)) continue;
+        const Json& words = language["species"][species]["wish_words"];
+        if (!words.is_object()) continue;
+        const std::string kind = capital(plural(species));
+        lines.push_back("# " + kind);
+        if (words.contains("by_wish")) {
+            lines.push_back("~" + row({"Wish", "Holders", "Commonest word", "Its share"}));
+            for (const auto& [wish, held] : words["by_wish"].items()) {
+                const double holders = number_in(held, "holders");
+                if (holders <= 0) continue;
+                const std::string commonest = held.value("commonest", std::string());
+                lines.push_back(row({wish, number(holders, 0), commonest, percent(number_in(held, "commonest_share"))}));
+                if (commonest.find(':') != std::string::npos) {
+                    findings.add(format("%s' commonest word for %s is borrowed from another species (%s).", kind.c_str(), wish.c_str(), commonest.c_str()));
+                }
+            }
+        }
+        lines.push_back("~" + row({"Hearers", "Recognised", "Met", "Not recognised", "Met", "z"}));
+        split_row(lines, "all", split_of(words));
+        if (words.contains("by_voice")) {
+            for (const char* voice : {"brain", "word", "instinct", "forced"}) {
+                if (!words["by_voice"].contains(voice)) continue;
+                const Split split = split_of(words["by_voice"][voice]);
+                split_row(lines, std::string("said ") + (std::string(voice) == "word" ? "by habit" : std::string("by ") + voice), split);
+                if (std::string(voice) == "word" && split.z() <= -STANDS_OUT) {
+                    findings.add(format("%s' words said by habit are met less by hearers who recognise them (z %+.1f): habit words have gone against their meaning.",
+                                        kind.c_str(), split.z()));
+                }
+            }
+        }
+        if (words.contains("by_caller")) {
+            for (const char* whose : {"own_dialect", "other_dialect", "other_species"}) {
+                if (!words["by_caller"].contains(whose)) continue;
+                std::string name = std::string("from ") + whose;
+                std::replace(name.begin(), name.end(), '_', ' ');
+                split_row(lines, name, split_of(words["by_caller"][whose]));
+            }
+        }
+        if (words.contains("trust") && words["trust"].contains("by_trust")) {
+            for (const char* band : {"trusted", "neutral", "distrusted"}) {
+                if (words["trust"]["by_trust"].contains(band)) split_row(lines, std::string("from the ") + band, split_of(words["trust"]["by_trust"][band]));
+            }
+        }
+        const Split all = split_of(words);
+        if (all.z() >= STANDS_OUT) findings.add(format("%s understand their words: hearers who recognise a word meet its wish more often (z %+.1f).", kind.c_str(), all.z()));
+        if (words.contains("trust")) {
+            const Json& trust = words["trust"];
+            lines.push_back(format("Trust: %s judge someone; mean trust %s, %s of speakers trusted, %s distrusted.", percent(number_in(trust, "judging_share")).c_str(),
+                                   number(number_in(trust, "mean_trust"), 2).c_str(), percent(number_in(trust, "trusted_share")).c_str(),
+                                   percent(number_in(trust, "distrusted_share")).c_str()));
+        }
+    }
+    return section;
+}
+
+// ---- every other route, as it is ----
+
+std::string spoken(std::string key) {
+    std::replace(key.begin(), key.end(), '_', ' ');
+    return key;
+}
+
+std::string scalar(const Json& value) {
+    if (value.is_null()) return "none";
+    if (value.is_boolean()) return value.get<bool>() ? "yes" : "no";
+    if (value.is_number_integer() || value.is_number_unsigned()) return value.dump();
+    if (value.is_number()) {
+        const double number = value.get<double>();
+        return std::abs(number) >= 100 || number == std::floor(number) ? format("%.0f", number) : format("%.3g", number);
+    }
+    if (value.is_string()) return value.get<std::string>();
+    return value.dump();
+}
+
+bool flat(const Json& value) { return !value.is_object() && !value.is_array(); }
+
+void shown(const Json& value, const std::string& key, int depth, std::vector<std::string>& lines) {
+    if (lines.size() >= SECTION_LINES) return;
+    const std::string indent(static_cast<std::size_t>(std::max(0, depth - 1)) * 2, ' ');
+    const std::string name = spoken(key);
+    if (flat(value)) {
+        lines.push_back(indent + name + ": " + scalar(value));
+        return;
+    }
+    if (depth >= DEEPEST) {
+        lines.push_back(indent + name + ": " + value.dump().substr(0, 200));
+        return;
+    }
+    if (value.is_object()) {
+        if (depth == 0) {
+            for (const auto& [inner, part] : value.items()) shown(part, inner, 1, lines);
+            return;
+        }
+        if (value.empty()) {
+            lines.push_back(indent + name + ": none");
+            return;
+        }
+        lines.push_back(depth == 1 ? "# " + capital(name) : indent + name + ":");
+        for (const auto& [inner, part] : value.items()) shown(part, inner, depth + 1, lines);
+        return;
+    }
+    // A list: plain values on one line; objects of plain values as a table; anything else, its first few shown
+    if (value.empty()) {
+        lines.push_back(indent + name + ": none");
+        return;
+    }
+    if (std::all_of(value.begin(), value.end(), flat)) {
+        std::string text;
+        for (std::size_t at = 0; at < value.size() && at < 3 * LIST_ROWS; ++at) text += (at ? ", " : "") + scalar(value[at]);
+        if (value.size() > 3 * LIST_ROWS) text += format(" ... (%zu in all)", value.size());
+        lines.push_back(indent + name + ": " + text);
+        return;
+    }
+    const bool table = std::all_of(value.begin(), value.end(), [](const Json& item) {
+        return item.is_object() && std::all_of(item.begin(), item.end(), [](const Json& cell) { return flat(cell) || (cell.is_array() && cell.size() <= 4); });
+    });
+    if (depth == 1) lines.push_back("# " + capital(name));
+    else lines.push_back(indent + name + ":");
+    if (table) {
+        std::vector<std::string> columns;
+        for (std::size_t at = 0; at < value.size() && at < LIST_ROWS; ++at) {
+            for (const auto& [column, _] : value[at].items()) {
+                if (std::find(columns.begin(), columns.end(), column) == columns.end()) columns.push_back(column);
+            }
+        }
+        std::vector<std::string> heading;
+        for (const std::string& column : columns) heading.push_back(spoken(column));
+        lines.push_back("~" + row(heading));
+        for (std::size_t at = 0; at < value.size() && at < LIST_ROWS; ++at) {
+            std::vector<std::string> cells;
+            for (const std::string& column : columns) cells.push_back(value[at].contains(column) ? scalar(value[at][column]) : std::string());
+            lines.push_back(row(cells));
+        }
+    } else {
+        for (std::size_t at = 0; at < value.size() && at < 3; ++at) shown(value[at], format("%zu", at + 1), depth + 1, lines);
+    }
+    if (value.size() > (table ? LIST_ROWS : 3)) lines.push_back(indent + format("(%zu in all, the first %zu shown)", value.size(), table ? LIST_ROWS : std::size_t{3}));
+}
+
+Section as_it_is(const std::string& route, const Json& answer) {
+    std::string title = route.substr(0, route.find('?'));
+    Section section{capital(spoken(title)), {}};
+    if (answer.is_null()) section.lines.push_back("The probe gave no " + spoken(title) + ".");
+    else shown(answer, title, 0, section.lines);
+    if (section.lines.empty()) section.lines.push_back("Nothing yet.");
+    if (section.lines.size() >= SECTION_LINES) section.lines.push_back("(cut short)");
+    return section;
+}
+
 Section from_text(const std::string& title, const std::string& text) {
     Section section{title, {}};
     std::istringstream in(text);
@@ -791,6 +996,11 @@ World gather(Source& source) {
     read(world.calls, "calls");
     read(world.carrying, "carrying");
     read(world.timings, "timings");
+    read(world.language, "language");
+    for (const char* route : MORE_ROUTES) {
+        world.more.emplace_back(route, Json());
+        read(world.more.back().second, route);
+    }
     for (const char* species : ANIMAL_NAMES) read(world.herds[species], std::string("herds?species=") + species);
     for (auto [into, route] : {std::pair{&world.brain_report, "reports/brain"}, std::pair{&world.death_report, "reports/deaths"}}) {
         try {
@@ -807,8 +1017,9 @@ Analysis analyse(const World& world) {
     std::vector<Section> sections = {population(world, findings), condition(world, findings), deaths(world, findings),
                                      brains(world, findings),     tools(world, findings),     diary(world, findings),     calls(world, findings),
                                      food(world, findings),       herds(world, findings),     climate(world),
-                                     speed(world),                rules(world),               from_text("Brain report", world.brain_report),
-                                     from_text("Death report", world.death_report)};
+                                     language(world, findings),   speed(world),               rules(world),
+                                     from_text("Brain report", world.brain_report),               from_text("Death report", world.death_report)};
+    for (const auto& [route, answer] : world.more) sections.push_back(as_it_is(route, answer));
     Section summary{"Summary", {}};
     auto& lines = summary.lines;
     const Json& state = world.state;

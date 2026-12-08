@@ -27,6 +27,7 @@ TEST_CASE("a save is reported on through the same routes as a running world") {
         CHECK_FALSE(source->live());
         CHECK(source->name() == "bitzkey-report-test.bzworld");
         const report::World read = report::gather(*source);
+        for (const std::string& missed : read.missing) MESSAGE(missed);
         CHECK(read.missing.empty());
         CHECK(read.state["turn"] == world.turn());
         CHECK(read.minds["minds"].contains("grazer"));
@@ -36,11 +37,11 @@ TEST_CASE("a save is reported on through the same routes as a running world") {
                           [](const auto& entry) { return entry["event"] == "fire_lit"; }));  // noted, by the test or the world itself
 
         const report::Analysis analysis = report::analyse(read);
-        REQUIRE(analysis.sections.size() == 15);
+        REQUIRE(analysis.sections.size() == 16 + read.more.size());  // the routes shown as they are after the rest
         CHECK(analysis.sections.front().title == "Summary");
         const std::string text = report::as_text(analysis);
         CHECK(text.find("== Herds & migration ==") != std::string::npos);
-        for (const char* title : {"Tools & teaching", "Diary", "Calls", "Food & carrying", "Speed"}) CHECK(text.find(std::string("== ") + title + " ==") != std::string::npos);
+        for (const char* title : {"Tools & teaching", "Diary", "Calls", "Food & carrying", "Speed", "Language", "Goals", "Terrain", "Call meanings"}) CHECK(text.find(std::string("== ") + title + " ==") != std::string::npos);
         CHECK(text.find("BITZKEY BRAIN REPORT") != std::string::npos);
         CHECK(text.find('\t') == std::string::npos);  // its tables lined up in spaces
         CHECK_THROWS_AS(source->get("animal/999999"), std::runtime_error);
