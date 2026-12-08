@@ -798,7 +798,7 @@ Section language(const World& world, Findings& findings) {
     }
     lines.push_back("Words for wishes: who holds one for each wish, and whether hearers who recognise a caller's word meet its wish more "
                     "often than those who don't (met share), split by how it was said, whose it was, and the hearer's trust in the caller. "
-                    "Hearers are counted since the world was loaded; z is recognised against not, beyond 3 standing out.");
+                    "Hearers are counted since the world began or its counts were last reset (they are saved with it); z is recognised against not, beyond 3 standing out.");
     for (const char* species : ANIMAL_NAMES) {
         if (!language["species"].contains(species)) continue;
         const Json& words = language["species"][species]["wish_words"];
