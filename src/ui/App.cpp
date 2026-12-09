@@ -2205,7 +2205,10 @@ bool App::draw_things(Canvas& canvas, int x, int y, int cx, int cy, double cell_
 
 void App::hear(const Bitzkey& agent, int px, const Rect& view, double nearness, std::vector<HeardCall>& heard) const {
     if (!agent.alive() || agent.call == Silent || agent.call_turn != simulation_->turn()) return;
-    const double whisper = agent.spoke_alone() ? 0.25 : 1.0;  // said to one alone, beside it
+    // How loud it called (see VOLUME): a whisper barely heard, speech soft, a shout as calls always were, a scream louder;
+    // and said to one alone, beside it, as speech.
+    static constexpr double LOUDNESS[4] = {0.08, 0.3, 1.0, 1.4};
+    const double whisper = agent.spoke_alone() ? 0.25 : VOLUME > 0 ? LOUDNESS[std::clamp(agent.volume, 0, 3)] : 1.0;
     const double loudness = whisper * CALL_VOLUME * (0.3 + 0.7 * nearness) * (0.25 + 0.75 * agent.physique(Size));
     std::vector<int> sounds{agent.call};  // its sounds in order: its first word, its second, its message's units
     if (agent.call >= FirstCall) {
