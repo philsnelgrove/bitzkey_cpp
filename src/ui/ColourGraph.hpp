@@ -1,5 +1,6 @@
 #pragma once
-// The colour graph popup: every Bitzkey alive over time, stacked in its own colour.
+// The colour graph popup: every animal alive over time, stacked in its own colour (plants left out;
+// each other species may be hidden or shown with the toggles above the chart).
 //
 // Each bar is a moment in the run; each Bitzkey alive then is a slice of it in its exact ring or
 // dot colour, stacked by species and, within a species, sorted so similar colours flow together, or
@@ -74,11 +75,13 @@ private:
         Rect catalog;             // beneath the timeline, at the right, beside it
         Rect renew;               // and beside that: a new world with the Bitzkeys picked
         Rect open;                // at the bottom right, on the line of help: the catalog, to look through
+        std::array<Rect, 3> species;  // above the chart: grazers, omnivores and predators, each shown or hidden
     };
     Layout layout() const;
     std::vector<std::pair<int, Rect>> menu_items() const;  // the sort menu's choices
     void draw_sort_button(Canvas& canvas, const Rect& button);
     void draw_menu(Canvas& canvas);
+    void draw_species_toggles(Canvas& canvas, const Layout& places);
     void select(const std::set<int>& picked, Mode mode);
     std::pair<int, int> window() const;  // the first and last turn shown
     int turn_at(int x) const;
@@ -104,6 +107,8 @@ private:
 
     int part_ = 0;  // the colours shown: 0 the ring's, 1 the dot's, 2 the social background's, 3 the species'
     int sort_ = 0;
+    // Each species shown, by its number: plants never (the graph is of the animals), the others till hidden.
+    std::array<bool, 4> shown_ = {false, true, true, true};
     bool menu_open_ = false;  // the sort menu
     std::set<int> selection_;
     std::optional<std::pair<int, int>> view_;  // the turns shown when zoomed in

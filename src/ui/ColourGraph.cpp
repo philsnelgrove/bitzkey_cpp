@@ -235,7 +235,12 @@ ColourGraph::Layout ColourGraph::layout() const {
     Layout places;
     places.panel = Rect{0, 0, std::min(UI(940), width_ - UI(60)), std::min(UI(620), height_ - UI(90))}.center_at(width_ / 2, height_ / 2);
     const Rect& panel = places.panel;
-    places.chart = {panel.x + UI(64), panel.y + UI(92), panel.w - UI(92), panel.h - UI(196)};
+    places.chart = {panel.x + UI(64), panel.y + UI(106), panel.w - UI(92), panel.h - UI(210)};
+    int toggle_left = places.chart.x + UI(52);  // after "SHOW"
+    for (Rect& toggle : places.species) {
+        toggle = {toggle_left, panel.y + UI(76), UI(118), UI(22)};
+        toggle_left += UI(118 + 8);
+    }
     places.timeline = {places.chart.x, places.chart.bottom() + UI(4), places.chart.w, UI(24)};
     int right = panel.right() - UI(24);
     for (const auto& [button, width] : {std::pair{&places.save, 76}, std::pair{&places.copy, 76},
@@ -340,6 +345,12 @@ ColourGraph::Action ColourGraph::handle(const SDL_Event& event) {
         if (places.catalog.contains(x, y)) return Action::Catalog;
         if (places.renew.contains(x, y)) return Action::Renew;
         if (places.open.contains(x, y)) return Action::Open;
+        for (std::size_t at = 0; at < places.species.size(); ++at) {
+            if (places.species[at].contains(x, y)) {  // a species hidden, or shown again
+                shown_[at + 1] = !shown_[at + 1];
+                return Action::None;
+            }
+        }
         if (places.sort.contains(x, y)) {
             menu_open_ = true;
         } else if (places.clear.contains(x, y)) {
@@ -379,29 +390,9 @@ void ColourGraph::build(const Simulation& simulation, const Rect& chart, int fir
     std::vector<int> present;
     for (const Bitzkey* agent : simulation.living()) present.push_back(agent->identifier);
     const std::unordered_set<int> alive(present.begin(), present.end());
-    struct Moment {
-        int end;
-        std::span<const int> members;
-        bool future;
-    };
-    std::vector<Moment> moments;
-    std::size_t most = 0;
-    for (int index = 0; index < count; ++index) {
-        const int start = first + static_cast<int>(static_cast<long long>(index) * turns / count);
-        const int end = first + static_cast<int>(static_cast<long long>(index + 1) * turns / count) - 1;
-        const std::span<const int> members = (start <= now && now <= end) ? std::span<const int>(present) : simulation.census().at(end);
-        moments.push_back({end, members, start > now});
-        most = std::max(most, members.size());
-    }
-    peak_ = nice_ceiling(static_cast<double>(most));
-    // Zoomed into the height, the chart shows 1 / height_zoom_ of it, from floor_ (a share of the top) up;
-    // slices beyond it lie outside the chart.
-    const double unit = chart.h * height_zoom_ / peak_;
-    const double base = chart.bottom() + floor_ * height_zoom_ * chart.h;  // where none would stand
-
-    // Stacked by species, plants at the bottom; within each, by the sort's trait if there is one, then
-    // similar colours together: greys by lightness, then hues round the wheel. A trait sorts only the
-    // living, the dead being remembered by their colour alone, beneath them.
+    // Stacked by species (plants left out, and any species hidden); within each, by the sort's trait if there
+    // is one, then similar colours together: greys by lightness, then hues round the wheel. A trait sorts
+    // only the living, the dead being remembered by their colour alone, beneath them.
     using Key = std::tuple<int, int, int, double, double, std::uint32_t, int>;
     std::unordered_map<int, Key> order;
     const auto key_of = [&](int identifier) -> const Key& {
@@ -415,12 +406,35 @@ void ColourGraph::build(const Simulation& simulation, const Rect& chart, int fir
         }
         return found->second;
     };
-    bars_.clear();
-    std::vector<int> members;
+    struct Moment {
+        int end;
+        std::vector<int> members;  // those shown
+        bool future;
+    };
+    std::vector<Moment> moments;
+    std::size_t most = 0;
     for (int index = 0; index < count; ++index) {
-        const Moment& moment = moments[static_cast<std::size_t>(index)];
+        const int start = first + static_cast<int>(static_cast<long long>(index) * turns / count);
+        const int end = first + static_cast<int>(static_cast<long long>(index + 1) * turns / count) - 1;
+        const std::span<const int> all = (start <= now && now <= end) ? std::span<const int>(present) : simulation.census().at(end);
+        Moment moment{end, {}, start > now};
+        for (const int identifier : all) {
+            const int species = std::get<0>(key_of(identifier));
+            if (species >= 0 && species < static_cast<int>(shown_.size()) && shown_[static_cast<std::size_t>(species)]) moment.members.push_back(identifier);
+        }
+        most = std::max(most, moment.members.size());
+        moments.push_back(std::move(moment));
+    }
+    peak_ = nice_ceiling(static_cast<double>(most));
+    // Zoomed into the height, the chart shows 1 / height_zoom_ of it, from floor_ (a share of the top) up;
+    // slices beyond it lie outside the chart.
+    const double unit = chart.h * height_zoom_ / peak_;
+    const double base = chart.bottom() + floor_ * height_zoom_ * chart.h;  // where none would stand
+    bars_.clear();
+    for (int index = 0; index < count; ++index) {
+        Moment& moment = moments[static_cast<std::size_t>(index)];
         Bar bar{moment.end, chart.x + index * chart.w / count, chart.x + (index + 1) * chart.w / count, {}, moment.future};
-        members.assign(moment.members.begin(), moment.members.end());
+        std::vector<int>& members = moment.members;
         std::sort(members.begin(), members.end(), [&](int a, int b) { return key_of(a) < key_of(b); });
         double bottom = base;
         for (const int identifier : members) {
@@ -512,6 +526,7 @@ void ColourGraph::draw(Canvas& canvas, const Simulation& simulation, const std::
         canvas.label(font, name, {220, 229, 211}, button);
     }
     draw_sort_button(canvas, places.sort);
+    draw_species_toggles(canvas, places);
     if (note) canvas.text_at(small, *note, {238, 183, 110}, [&](Rect& box) { box.topright_at(panel.right() - UI(24), panel.y + UI(58)); });
 
     const auto [first, last] = window();
@@ -519,7 +534,8 @@ void ColourGraph::draw(Canvas& canvas, const Simulation& simulation, const std::
                                         static_cast<long long>(simulation.agents().size()), simulation.deaths(), part_, chart.w, chart.h,
                                         chart.x, chart.y, selection_version_, first, last,
                                         static_cast<long long>(reinterpret_cast<std::uintptr_t>(&simulation)), sort_,
-                                        static_cast<long long>(std::llround(height_zoom_ * 1e6)), static_cast<long long>(std::llround(floor_ * 1e9))};
+                                        static_cast<long long>(std::llround(height_zoom_ * 1e6)), static_cast<long long>(std::llround(floor_ * 1e9)),
+                                        shown_[1] + 2 * shown_[2] + 4 * shown_[3]};
     if (key != key_) {
         key_ = key;
         build(simulation, chart, first, last);
@@ -573,6 +589,7 @@ void ColourGraph::draw(Canvas& canvas, const Simulation& simulation, const std::
         tooltip(places.copy, "Copy the Bitzkeys picked on the graph, or everyone alive if none are, to the clipboard as genomes. Works with CLEAR, which unpicks them.");
         tooltip(places.save, "Save the Bitzkeys picked on the graph, or everyone alive if none are, to a file as genomes. Works with CLEAR, which unpicks them.");
         tooltip(places.sort, "Choose the order of the Bitzkeys within each bar.");
+        for (const Rect& toggle : places.species) tooltip(toggle, "Hide or show this species on the graph.");
         if (places.map) tooltip(*places.map, "Close the graph and look over the map of the ended world.");
         tooltip(places.catalog, "Save the Bitzkeys picked on the graph to the catalog.");
         tooltip(places.renew, "Start a new world with the Bitzkeys picked on the graph.");
@@ -605,6 +622,24 @@ void ColourGraph::draw_sort_button(Canvas& canvas, const Rect& button) {
                    [&](Rect& box) { box.midleft_at(button.x + UI(10), button.centery()); });
     const int x = button.right() - UI(14), y = button.centery();
     canvas.polygon({{x - UI(5), y - UI(2)}, {x + UI(5), y - UI(2)}, {x, y + UI(4)}}, {220, 229, 211});
+}
+
+void ColourGraph::draw_species_toggles(Canvas& canvas, const Layout& places) {
+    // SHOW, then a toggle for each species but plants: lit while shown, dark while hidden.
+    TTF_Font* small = UI.font(Face::Sans, 12);
+    const Rect& first = places.species.front();
+    canvas.text_at(small, "SHOW", {144, 170, 151}, [&](Rect& box) { box.midright_at(first.x - UI(8), first.centery()); });
+    constexpr std::array<const char*, 3> NAMES = {"GRAZERS", "OMNIVORES", "PREDATORS"};
+    const int height = TTF_FontHeight(small);
+    for (std::size_t at = 0; at < places.species.size(); ++at) {
+        const Rect& toggle = places.species[at];
+        const bool shown = shown_[at + 1];
+        const Color ink = shown ? Color{220, 229, 211} : Color{106, 120, 110};
+        canvas.rect(toggle, shown ? Color{44, 57, 52} : Color{24, 31, 30}, 0, UI(4));
+        canvas.rect(toggle, shown ? Color{131, 205, 143} : Color{64, 78, 70}, 1, UI(4));
+        draw_icon(canvas, static_cast<Species>(at + 1), toggle.x + UI(6) + height / 2, toggle.centery(), height * 0.42, ink);
+        canvas.text_at(small, NAMES[at], ink, [&](Rect& box) { box.midleft_at(toggle.x + UI(12) + height, toggle.centery()); });
+    }
 }
 
 void ColourGraph::draw_menu(Canvas& canvas) {
