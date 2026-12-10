@@ -35,9 +35,9 @@ constexpr double STANDS_OUT = 3.0;
 constexpr double FEW_HEARERS = 30;
 // The other routes, shown as they are: each one world-wide (the per-cell and per-animal routes need one picked). Lists
 // are cut to so many rows, and a section to so many lines.
-constexpr std::array<const char*, 20> MORE_ROUTES = {"goals", "values", "society", "regard", "opinions", "culture", "terrain",
+constexpr std::array<const char*, 21> MORE_ROUTES = {"goals", "values", "society", "regard", "opinions", "culture", "terrain",
                                                      "talk", "tellings", "gifts", "towns", "lands", "call_meanings", "intent",
-                                                     "informed", "eavesdrop", "grass", "seeds?limit=200", "bodies?limit=200", "watch"};
+                                                     "informed", "eavesdrop", "grass", "seeds?limit=200", "bodies?limit=200", "watch", "self"};
 constexpr std::size_t LIST_ROWS = 20;
 constexpr std::size_t SECTION_LINES = 600;
 constexpr int DEEPEST = 6;

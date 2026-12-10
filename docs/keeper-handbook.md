@@ -26,6 +26,7 @@ How to read a Bitzkey world without help. Everything here comes from watching re
 - **A line of teachers** is what culture looks like. A longest chain of 3 or more means a recipe has outlived the animal who found it.
 - **Mastered** means ten tries' worth. A student also inherits its teacher's tries, so it can be mastered without being practised. Look for **made a taught recipe** in the Diary, which means the recipe was actually used.
 - **A guru** is an elder teaching a student. The Diary records the first one, and the Summary shows it.
+- **Knowing itself** (GET /probe/self): an animal that foresees its own choice better than "it will do what it did last time" (own_choice bits_right and exact against same_as_before), whose foreseen surprise tracks its felt surprise better than a chance pairing (certainty against control), and whose schema names its focus better than its last focus does, is modelling itself. Agency above 0 means picturing its own deed helps it foresee. Read them per species and only on hundreds of judged turns.
 - **Migrating ahead of winter:** in Herds & migration and Climate, or `bitzkey_cli --migration`, anticipation shows as animals leaving a band before it gets cold. Grazers have done this by turnover, not travel: births shift, while survivors hardly move. So ask how they moved, as well as whether.
 
 ## Changing rules through the probe
