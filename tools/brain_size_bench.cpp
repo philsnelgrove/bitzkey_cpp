@@ -20,6 +20,7 @@
 #include "core/PyRandom.hpp"
 #include "core/Simulation.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -70,11 +71,109 @@ double rate_for(int intellect) {
     return LEARNING_RATE * (LEARNING_FLOOR + s * (1 + LEARNING_BOOST * s));
 }
 
+// Skip connections (--skips): every hidden layer after the first adds its work to what it was given,
+// h' = h + tanh(W h + b), rather than replacing it, so a layer with nothing to add passes the signal on and the
+// error reaches the first layer undimmed. The first layer can't skip: it turns the senses into the brain's width.
+// Written here on the brain's own weights, as Brain::values and Brain::learn are, so plain brains are unchanged.
+bool SKIPS = false;
+double SKIP_START = 1.0;  // --skip-start: a fresh brain's skipping layers start at this share of their usual size
+
+// With skips, a fresh brain's layers after the first start at SKIP_START of their size: small, it begins calm.
+void start_small(Brain& brain) {
+    if (!SKIPS) return;
+    for (int index = 1; index < brain.depth(); ++index) {
+        for (double& weight : brain.layers[static_cast<std::size_t>(index)].weights) weight *= SKIP_START;
+    }
+}
+
+void forward(const Brain& brain, const Senses& inputs, std::vector<std::vector<double>>& found) {
+    found.resize(brain.layers.size() + 1);
+    found[0].resize(INPUT_SIZE);
+    for (int sense = 0; sense < INPUT_SIZE; ++sense) found[0][static_cast<std::size_t>(sense)] = read_sense(sense, inputs[sense]);
+    for (std::size_t index = 0; index < brain.layers.size(); ++index) {
+        const Layer& layer = brain.layers[index];
+        const std::vector<double>& below = found[index];
+        std::vector<double>& output = found[index + 1];
+        output.resize(static_cast<std::size_t>(layer.neurons()));
+        for (int neuron = 0; neuron < layer.neurons(); ++neuron) {
+            double sum = layer.biases[static_cast<std::size_t>(neuron)];
+            const double* row = layer.row(neuron);
+            for (int k = 0; k < layer.reads; ++k) sum += row[k] * below[static_cast<std::size_t>(k)];
+            output[static_cast<std::size_t>(neuron)] = std::tanh(sum) + (index > 0 ? below[static_cast<std::size_t>(neuron)] : 0.0);
+        }
+    }
+}
+
+Values values_of(const Brain& brain, const Senses& inputs) {
+    if (!SKIPS) return brain.values(inputs);
+    std::vector<std::vector<double>> found;
+    forward(brain, inputs, found);
+    const std::vector<double>& top = found.back();
+    Values values{};
+    for (int output = 0; output < OUTPUT_COUNT; ++output) {
+        double sum = brain.output_biases[output];
+        for (std::size_t k = 0; k < top.size(); ++k) sum += brain.output_weights[output][k] * top[k];
+        values[output] = sum / VALUE_SCALE;
+    }
+    return values;
+}
+
+void learn_of(Brain& brain, const Senses& inputs, int action, double target, double rate) {
+    if (!SKIPS) return brain.learn(inputs, action, target, rate);
+    std::vector<std::vector<double>> found;
+    forward(brain, inputs, found);
+    const std::vector<double>& top = found.back();
+    const int width = brain.width();
+    double sum = brain.output_biases[action];
+    for (int k = 0; k < width; ++k) sum += brain.output_weights[action][static_cast<std::size_t>(k)] * top[static_cast<std::size_t>(k)];
+    const double error = std::max(-LESSON_LIMIT, std::min(LESSON_LIMIT, sum / VALUE_SCALE - target));
+    std::vector<double> gradient(static_cast<std::size_t>(width));
+    for (int k = 0; k < width; ++k) gradient[static_cast<std::size_t>(k)] = error * brain.output_weights[action][static_cast<std::size_t>(k)];
+    const double output_step = rate * error * VALUE_SCALE;
+    for (int k = 0; k < width; ++k) brain.output_weights[action][static_cast<std::size_t>(k)] -= output_step * top[static_cast<std::size_t>(k)];
+    for (int index = brain.depth() - 1; index >= 0; --index) {
+        Layer& layer = brain.layers[static_cast<std::size_t>(index)];
+        const std::vector<double>& below = found[static_cast<std::size_t>(index)];
+        std::vector<double> delta(static_cast<std::size_t>(width));
+        for (int neuron = 0; neuron < width; ++neuron) {
+            // the slope of tanh at this neuron: its output less what the skip carried past it
+            const double value = found[static_cast<std::size_t>(index) + 1][static_cast<std::size_t>(neuron)] -
+                                 (index > 0 ? below[static_cast<std::size_t>(neuron)] : 0.0);
+            delta[static_cast<std::size_t>(neuron)] = gradient[static_cast<std::size_t>(neuron)] * (1 - value * value + FLAT_SPOT);
+        }
+        if (index > 0) {  // the error below: back through the weights, and straight down the skip
+            std::vector<double> next(gradient);
+            for (int neuron = 0; neuron < width; ++neuron) {
+                const double* row = layer.row(neuron);
+                for (int k = 0; k < layer.reads; ++k) next[static_cast<std::size_t>(k)] += row[k] * delta[static_cast<std::size_t>(neuron)];
+            }
+            gradient = std::move(next);
+        }
+        for (int neuron = 0; neuron < width; ++neuron) {
+            layer.biases[static_cast<std::size_t>(neuron)] -= rate * delta[static_cast<std::size_t>(neuron)];
+            double* row = layer.row(neuron);
+            for (int k = 0; k < layer.reads; ++k) row[k] -= rate * delta[static_cast<std::size_t>(neuron)] * below[static_cast<std::size_t>(k)];
+        }
+    }
+    brain.output_biases[action] -= output_step;
+}
+
+// With skips, the layers a child has beyond its parents start silent (all zero), so it begins as its parents' brain
+// with nothing added; without, they start passing their input on, as Brain::inherit makes them.
+void quiet_new_layers(Brain& brain, int parents_depth) {
+    if (!SKIPS) return;
+    for (int index = std::max(1, parents_depth); index < brain.depth(); ++index) {
+        Layer& layer = brain.layers[static_cast<std::size_t>(index)];
+        std::fill(layer.weights.begin(), layer.weights.end(), 0.0);
+        std::fill(layer.biases.begin(), layer.biases.end(), 0.0);
+    }
+}
+
 void teach(Brain& brain, const Teacher& t, PyRandom& rng, int lessons, double rate) {
     for (int n = 0; n < lessons; ++n) {
         const Senses s = moment(rng);
         const int a = static_cast<int>(rng.uniform(0, ACTIONS)) % ACTIONS;
-        brain.learn(s, a, t.value(s, a), rate);
+        learn_of(brain, s, a, t.value(s, a), rate);
     }
 }
 
@@ -82,7 +181,7 @@ double r_squared(const Brain& brain, const Teacher& t, const std::vector<Senses>
     double err = 0.0, sum = 0.0, sq = 0.0;
     long long n = 0;
     for (const Senses& s : tests) {
-        const Values v = brain.values(s);
+        const Values v = values_of(brain, s);
         for (int a = 0; a < ACTIONS; ++a) {
             const double truth = t.value(s, a);
             err += (v[a] - truth) * (v[a] - truth);
@@ -104,10 +203,14 @@ int main(int argc, char** argv) {
         else if (arg == "--life") life = std::atoi(argv[i + 1]);  // lessons each parent is taught before breeding
         else if (arg == "--tangle") tangle = std::atof(argv[i + 1]);
         else if (arg == "--rate") LEARNING_RATE = std::atof(argv[i + 1]);
-        else if (arg == "--child") child = std::atoi(argv[i + 1]);  // lessons in the dullest's infancy
+        else if (arg == "--child") child = std::atoi(argv[i + 1]);
+        else if (arg == "--skip-start") SKIP_START = std::atof(argv[i + 1]);
+        else if (arg == "--skips") SKIPS = std::atoi(argv[i + 1]) != 0;  // 1: hidden layers after the first skip  // lessons in the dullest's infancy
     }
     std::printf("brain size bench: seeds %d, parents' life %d lessons, tangle %.2f, LEARNING_RATE %.4f\n", seeds, life, tangle, LEARNING_RATE);
     std::printf("infancy %d lessons at the dullest, BRAIN_CHILDHOOD %.2f, CHILD_PLASTICITY %.2f\n", child, BRAIN_CHILDHOOD, CHILD_PLASTICITY);
+    std::printf("skip connections: %s\n", SKIPS ? "on" : "off");
+    std::printf("skipping layers start at %.2f of their size\n", SKIP_START);
     std::printf("R squared on unseen senses (1 = knows the teacher) after N lessons\n");
     std::printf("%-10s %3s %6s %7s", "start", "int", "shape", "rate");
     for (const int c : CHECKS) std::printf(" %7d", c);
@@ -126,13 +229,17 @@ int main(int argc, char** argv) {
                 const std::string kind = start;
                 if (kind == "fresh" || kind == "childhood") {
                     brain = Brain::random(rng, depth, width);
+                    start_small(brain);
                 } else {
                     const int pd = kind == "grown" ? 1 : depth, pw = kind == "grown" ? BASE_WIDTH : width;
                     const double pr = kind == "grown" ? rate_for(1) : rate;
                     Brain mother = Brain::random(rng, pd, pw), father = Brain::random(rng, pd, pw);
+                    start_small(mother);
+                    start_small(father);
                     teach(mother, t, rng, life, pr);
                     teach(father, t, rng, life, pr);
                     brain = Brain::inherit(mother, father, rng, depth, width);
+                    quiet_new_layers(brain, pd);
                 }
                 int done = 0;
                 const double bright = static_cast<double>(intellect) / TRAIT_MAX;
