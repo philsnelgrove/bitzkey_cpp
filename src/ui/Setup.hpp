@@ -97,6 +97,7 @@ public:
 private:
     friend struct Screens;  // the screenshot tool
     static constexpr int ROW_HEIGHT = 46;
+    static constexpr int MIN_ROW_HEIGHT = 36;  // the closest its rows close up in a short window
     static constexpr int IMPORT_HEIGHT = 170;
     static constexpr int TEXT_LINES = 5;
 

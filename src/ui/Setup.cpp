@@ -380,14 +380,17 @@ bool SetupScreen::load_world() {
 SetupScreen::Layout SetupScreen::layout() const {
     Layout places;
     const int settings = static_cast<int>(SETTINGS.size());
-    places.card = Rect{0, 0, UI(640), UI(110 + settings * ROW_HEIGHT + IMPORT_HEIGHT + 110)}.center_at(window_.width() / 2,
-                                                                                                         window_.height() / 2);
-    // Taller than the window, it moves down to show its heading, using the room below its buttons (they sit UI(42) above
-    // its foot), but never so far that they are cut off.
+    // In a window too short for the card, its rows close up (to MIN_ROW_HEIGHT at the least), so its heading and its
+    // buttons both show; the room below its buttons (they sit UI(42) above its foot) may go too.
+    const int fixed = UI(110 + IMPORT_HEIGHT + 110);
+    const int room = (window_.height() - UI(8) + UI(36) - fixed) / settings;
+    const int row = std::clamp(room, UI(MIN_ROW_HEIGHT), UI(ROW_HEIGHT));
+    places.card = Rect{0, 0, UI(640), fixed + settings * row}.center_at(window_.width() / 2, window_.height() / 2);
+    // Taller than the window still, it moves down to show its heading, but never so far that its buttons are cut off.
     places.card.y = std::max(places.card.y, std::min(UI(8), window_.height() - places.card.h + UI(36)));
     const Rect& card = places.card;
     for (int index = 0; index < settings; ++index) {
-        places.rows.push_back({card.x + UI(20), card.y + UI(104 + index * ROW_HEIGHT), card.w - UI(40), UI(ROW_HEIGHT - 6)});
+        places.rows.push_back({card.x + UI(20), card.y + UI(104) + index * row, card.w - UI(40), row - UI(6)});
     }
     const Rect section{card.x + UI(20), places.rows.back().bottom() + UI(14), card.w - UI(40), UI(IMPORT_HEIGHT - 14)};
     places.clear = Rect{0, 0, UI(64), UI(28)}.topright_at(section.right(), section.y);
