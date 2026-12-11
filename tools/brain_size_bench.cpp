@@ -10,7 +10,9 @@
 // Three starts, as a brain begins in the world:
 //   fresh     a random brain of its size (Brain::random);
 //   inherited a child (Brain::inherit) of two parents of its own size, each taught a whole life first;
-//   grown     a child of its size from two one-layer parents taught a whole life (a brain grown deeper by mutation).
+//   grown     a child of its size from two one-layer parents taught a whole life (a brain grown deeper by mutation);
+//   childhood a random brain whose first lessons, its infancy, come at the infant's rate (CHILD_PLASTICITY), an infancy
+//             of --child lessons at the dullest made longer by BRAIN_CHILDHOOD at the brightest.
 // It reports, by intellect and start, R squared on unseen senses (1 knows the teacher, 0 no better than the mean)
 // after each count of lessons, averaged over seeds. A grazer lives ~120 turns and an omnivore ~1,200, each turn a
 // few lessons.
@@ -94,7 +96,7 @@ double r_squared(const Brain& brain, const Teacher& t, const std::vector<Senses>
 }  // namespace
 
 int main(int argc, char** argv) {
-    int seeds = 4, life = 1000;
+    int seeds = 4, life = 1000, child = 100;
     double tangle = 1.0;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string arg = argv[i];
@@ -102,13 +104,15 @@ int main(int argc, char** argv) {
         else if (arg == "--life") life = std::atoi(argv[i + 1]);  // lessons each parent is taught before breeding
         else if (arg == "--tangle") tangle = std::atof(argv[i + 1]);
         else if (arg == "--rate") LEARNING_RATE = std::atof(argv[i + 1]);
+        else if (arg == "--child") child = std::atoi(argv[i + 1]);  // lessons in the dullest's infancy
     }
     std::printf("brain size bench: seeds %d, parents' life %d lessons, tangle %.2f, LEARNING_RATE %.4f\n", seeds, life, tangle, LEARNING_RATE);
+    std::printf("infancy %d lessons at the dullest, BRAIN_CHILDHOOD %.2f, CHILD_PLASTICITY %.2f\n", child, BRAIN_CHILDHOOD, CHILD_PLASTICITY);
     std::printf("R squared on unseen senses (1 = knows the teacher) after N lessons\n");
     std::printf("%-10s %3s %6s %7s", "start", "int", "shape", "rate");
     for (const int c : CHECKS) std::printf(" %7d", c);
     std::printf("\n");
-    for (const char* start : {"fresh", "inherited", "grown"}) {
+    for (const char* start : {"fresh", "inherited", "grown", "childhood"}) {
         for (const int intellect : {0, 1, 2, 3, 4, 5, 7}) {
             const int depth = depth_for(intellect), width = width_for(intellect);
             const double rate = rate_for(intellect);
@@ -120,7 +124,7 @@ int main(int argc, char** argv) {
                 for (int k = 0; k < 400; ++k) tests.push_back(moment(rng));
                 Brain brain;
                 const std::string kind = start;
-                if (kind == "fresh") {
+                if (kind == "fresh" || kind == "childhood") {
                     brain = Brain::random(rng, depth, width);
                 } else {
                     const int pd = kind == "grown" ? 1 : depth, pw = kind == "grown" ? BASE_WIDTH : width;
@@ -131,8 +135,13 @@ int main(int argc, char** argv) {
                     brain = Brain::inherit(mother, father, rng, depth, width);
                 }
                 int done = 0;
+                const double bright = static_cast<double>(intellect) / TRAIT_MAX;
+                const int infancy = kind == "childhood" ? static_cast<int>(child * (1 + BRAIN_CHILDHOOD * bright) + 0.5) : 0;
+                const double infant_rate = rate * (1 + CHILD_PLASTICITY * bright);
                 for (std::size_t c = 0; c < CHECKS.size(); ++c) {
-                    teach(brain, t, rng, CHECKS[c] - done, rate);
+                    const int young = std::max(0, std::min(CHECKS[c], infancy) - done);  // lessons still in its infancy
+                    teach(brain, t, rng, young, infant_rate);
+                    teach(brain, t, rng, CHECKS[c] - done - young, rate);
                     done = CHECKS[c];
                     mean[c] += r_squared(brain, t, tests) / seeds;
                 }
