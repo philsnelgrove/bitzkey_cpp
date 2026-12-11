@@ -76,7 +76,6 @@ double rate_for(int intellect) {
 // error reaches the first layer undimmed. The first layer can't skip: it turns the senses into the brain's width.
 // Written here on the brain's own weights, as Brain::values and Brain::learn are, so plain brains are unchanged.
 bool SKIPS = false;
-double SKIP_START = 1.0;  // --skip-start: a fresh brain's skipping layers start at this share of their usual size
 
 // With skips, a fresh brain's layers after the first start at SKIP_START of their size: small, it begins calm.
 void start_small(Brain& brain) {
@@ -196,6 +195,8 @@ double r_squared(const Brain& brain, const Teacher& t, const std::vector<Senses>
 
 int main(int argc, char** argv) {
     int seeds = 4, life = 1000, child = 100;
+    SKIP_MUTATION = 0.0;  // the bench sets skips itself (--skips), none flipped at birth
+    SKIP_START = 1.0;     // and starts them full size unless --skip-start says otherwise
     double tangle = 1.0;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string arg = argv[i];
