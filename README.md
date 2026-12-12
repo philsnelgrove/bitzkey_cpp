@@ -2,11 +2,13 @@
 
 The Bitzkey project was started years ago, to teach my best friend programming. He wanted to learn about Python and AI, so it seemed like a natural project. Since then, my friend has passed away. So I finished this to honour him. I open-sourced it for the same reason. So, Sam Bunn, wherever you are, may you live on through Bitzkeys!
 
-Bitzkeys is finally coming around to its original intent.  Everything this far has been building up to the capability of an emergent social structure, including communication.  Every trial they face is a reason to talk about it, or a reason to make friends, or enemies.  It is my personal goal to (through the manager) learn of the first instance of merchant hawking, in whatever language they've made up.
+Bitzkeys is finally coming around to its original intent.  Everything this far has been building up to the capability of an emergent social structure, including communication.  Every trial they face is a reason to talk about it, or a reason to make friends, or enemies.  It is my personal goal to (through the manager) learn of the first instance of merchant hawking, in whatever language they've made up. (EDIT: merchant hawking milestone achieved)
 
 Bitzkeys is now multilingual.  The choice of languages was somewhat arbitrary since I speak none of them (well, a little French...).  If you'd like me to add a language, please leave a comment to that effect.
 
 Also, the desktop and daemon version of Bitzkey is now distributable, cross platform.  So if you happen to have extra computers just lying around, you can run them as Bitzkey workers and explore even larger worlds!
+
+The Bitzkey model has gone through many changes, and is now what one might call 'rather advanced'.  We've added evolving brains that can achieve up to 5 times their previous complexity, and some interesting neural fixings that now allow for a form of self-awareness, within the scope of the sim.  Whether or not it occurs, is a matter of time.
 
 This is the Windows desktop version: the same simulation as the Python original, rewritten in C++ to run much faster on your own computer. It is best run on a high-end gaming laptop, whose graphics card can do the Bitzkeys' thinking. For reading the code and researching how Bitzkeys work, see the [Python version](https://github.com/philsnelgrove/bitzkey), the code research version; for larger worlds, the [Linux daemon](https://github.com/philsnelgrove/bitzkey_daemon), the larger-scale version.
 
