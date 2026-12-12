@@ -18,7 +18,7 @@ Download the installer from the [latest release](https://github.com/philsnelgrov
 
 [![A 3D model of the Bitzkey brain](docs/brain-model.png)](docs/brain-model.html)
 
-Each Bitzkey thinks with one neural network: 570 senses in, 242 values out. Inborn intellect gives what lies between (more hidden layers up to an intellect of 4, then wider ones), and two inherited brain genes carry it further, from 1 to 16 layers and 18 to 64 neurons a layer, its hunger growing with its size. A brain may also have skips, each layer after the first adding its work to what it was given. Short-term memory is a loop of 16 neurons carried from one choice to the next; long-term memory is the learnt weights and a mental map of remembered places. Download [docs/brain-model.html](docs/brain-model.html) and open it in a browser to turn the model, grow it from intellect 0 to 7, and move its genes.
+Each Bitzkey thinks with one neural network: 575 senses in, 242 values out. Inborn intellect gives what lies between (more hidden layers up to an intellect of 4, then wider ones), and two inherited brain genes carry it further, from 1 to 16 layers and 18 to 64 neurons a layer, its hunger growing with its size. A brain may also have skips, each layer after the first adding its work to what it was given. Short-term memory is a loop of 16 neurons carried from one choice to the next; long-term memory is the learnt weights and a mental map of remembered places. Download [docs/brain-model.html](docs/brain-model.html) and open it in a browser to turn the model, grow it from intellect 0 to 7, and move its genes.
 
 A C++20 port of the Python Bitzkey artificial ecology. The Python project in `../bitzkey` is
 untouched; this is a separate project.
