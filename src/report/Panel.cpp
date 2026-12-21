@@ -182,9 +182,18 @@ Panel::Layout Panel::layout() const {
     places.open = take(UI(110));
     const int sections = world_ ? static_cast<int>(analysis_.sections.size()) : 0;
     const int below = UI(104);
-    // The tabs close up when they would run off the window.
-    const int pitch = sections > 1 ? std::min(UI(42), (height - below - UI(16) - UI(36)) / (sections - 1)) : UI(42);
-    for (int at = 0; at < sections; ++at) places.tabs.push_back({UI(16), below + at * pitch, UI(176), UI(36)});
+    // The tabs keep their spacing and scroll in their column when they would run off the window, a bar beside them.
+    const int pitch = UI(42);
+    places.tab_area = Rect{UI(16), below, UI(176), std::max(UI(36), height - below - UI(16))};
+    const int whole = sections > 0 ? sections * pitch - (pitch - UI(36)) : 0;
+    places.tab_scroll_most = std::max(0, whole - places.tab_area.h);
+    const int scrolled = std::clamp(tab_scroll_, 0, places.tab_scroll_most);
+    for (int at = 0; at < sections; ++at) places.tabs.push_back({UI(16), below + at * pitch - scrolled, UI(176), UI(36)});
+    if (places.tab_scroll_most > 0) {
+        places.tab_bar = Rect{UI(196), below, UI(8), places.tab_area.h};
+        const int thumb = std::max(UI(28), places.tab_area.h * places.tab_area.h / whole);
+        places.tab_thumb = Rect{UI(196), below + (places.tab_area.h - thumb) * scrolled / places.tab_scroll_most, UI(8), thumb};
+    }
     const Rect content{UI(208), below, width - UI(224), height - below - UI(16)};
     const bool chart = world_ && tab_ < analysis_.sections.size() && analysis_.sections[tab_].title == "Population";
     places.chart = chart ? Rect{content.x, content.y, content.w, UI(CHART)} : Rect{};
@@ -227,12 +236,37 @@ void Panel::click(int x, int y) {
     } else if (places.save.contains(x, y)) {
         save();
     }
+    if (places.tab_bar.w > 0 && places.tab_bar.contains(x, y)) {  // the bar: the thumb taken there, and held
+        dragging_tabs_ = true;
+        scroll_tabs_by_bar(y);
+        return;
+    }
+    if (!places.tab_area.contains(x, y)) return;  // a tab scrolled out of its column can't be clicked
     for (std::size_t at = 0; at < places.tabs.size(); ++at) {
         if (places.tabs[at].contains(x, y)) {
             tab_ = at;
             across_ = 0;
         }
     }
+}
+
+void Panel::scroll_tabs_to(int pixels) { tab_scroll_ = std::clamp(pixels, 0, layout().tab_scroll_most); }
+
+void Panel::scroll_tabs_by_bar(int y) {
+    const Layout places = layout();
+    if (places.tab_scroll_most <= 0) return;
+    const int room = places.tab_bar.h - places.tab_thumb.h;
+    if (room <= 0) return;
+    const int from_top = y - places.tab_bar.y - places.tab_thumb.h / 2;
+    scroll_tabs_to(static_cast<int>(static_cast<long long>(from_top) * places.tab_scroll_most / room));
+}
+
+void Panel::show_tab() {
+    const Layout places = layout();
+    if (tab_ >= places.tabs.size()) return;
+    const Rect& tab = places.tabs[tab_];
+    if (tab.y < places.tab_area.y) scroll_tabs_to(tab_scroll_ - (places.tab_area.y - tab.y));
+    else if (tab.bottom() > places.tab_area.bottom()) scroll_tabs_to(tab_scroll_ + (tab.bottom() - places.tab_area.bottom()));
 }
 
 void Panel::key(const SDL_Keysym& key) {
@@ -265,6 +299,7 @@ void Panel::key(const SDL_Keysym& key) {
         const bool back = key.sym == SDLK_LEFT || (key.sym == SDLK_TAB && (key.mod & KMOD_SHIFT));
         tab_ = static_cast<std::size_t>((static_cast<int>(tab_) + (back ? sections - 1 : 1)) % sections);
         across_ = 0;
+        show_tab();
     }
 }
 
@@ -282,8 +317,13 @@ void Panel::run() {
             if (event.type == SDL_KEYDOWN) key(event.key.keysym);
             else if (event.type == SDL_TEXTINPUT && focused_) address_.type(event.text.text);
             else if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) click(event.button.x, event.button.y);
+            else if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) dragging_tabs_ = false;
+            else if (event.type == SDL_MOUSEMOTION && dragging_tabs_) scroll_tabs_by_bar(event.motion.y);
             else if (event.type == SDL_MOUSEWHEEL) {
-                if (SDL_GetModState() & KMOD_SHIFT) across_ = std::max(0, across_ - UI(40) * (event.wheel.y + event.wheel.x));
+                int mouse_x = 0, mouse_y = 0;
+                SDL_GetMouseState(&mouse_x, &mouse_y);
+                if (mouse_x < UI(204)) scroll_tabs_to(tab_scroll_ - UI(42) * 3 * event.wheel.y);  // over the tabs: they scroll
+                else if (SDL_GetModState() & KMOD_SHIFT) across_ = std::max(0, across_ - UI(40) * (event.wheel.y + event.wheel.x));
                 else {
                     scroll_by(-3 * event.wheel.y);
                     across_ = std::max(0, across_ + UI(40) * event.wheel.x);
@@ -347,8 +387,14 @@ void Panel::draw(Canvas& canvas) {
         return;
     }
 
+    if (places.tab_bar.w > 0) {  // the tabs' scroll bar, its thumb where they are scrolled
+        canvas.rect(places.tab_bar, CARD, 0, UI(4));
+        canvas.rect(places.tab_thumb, dragging_tabs_ ? GREEN : DIM, 0, UI(4));
+    }
+    canvas.set_clip(places.tab_area);
     for (std::size_t at = 0; at < places.tabs.size(); ++at) {
         const Rect& tab = places.tabs[at];
+        if (tab.bottom() < places.tab_area.y || tab.y > places.tab_area.bottom()) continue;  // scrolled out of sight
         const bool chosen = at == tab_;
         canvas.rect(tab, chosen ? GREEN : CARD, 0, UI(6));
         bool finding = false;  // the summary's tab is marked while anything stands out
@@ -359,6 +405,7 @@ void Panel::draw(Canvas& canvas) {
                        [&](Rect& box) { box.midleft_at(tab.x + UI(12), tab.centery()); });
         if (finding) canvas.circle(tab.right() - UI(14), tab.centery(), UI(4), chosen ? Color{150, 80, 20} : AMBER);
     }
+    canvas.set_clip(std::nullopt);
     if (places.chart.w > 0) draw_chart(canvas, places.chart);
     draw_lines(canvas, places.body);
 }

@@ -40,6 +40,8 @@ private:
     struct Layout {
         ui::Rect open, address, connect, refresh, live, copy, save;
         std::vector<ui::Rect> tabs;
+        ui::Rect tab_area, tab_bar, tab_thumb;  // the tabs' column, and its scroll bar and thumb (none when all fit)
+        int tab_scroll_most = 0;                // pixels the tabs can scroll
         ui::Rect chart, body;
     };
     Layout layout() const;
@@ -66,6 +68,11 @@ private:
     std::size_t tab_ = 0;
     std::vector<int> scrolls_;  // lines scrolled past, tab by tab
     int across_ = 0;            // pixels scrolled right, for long lines
+    int tab_scroll_ = 0;        // pixels the tabs are scrolled down
+    bool dragging_tabs_ = false;  // the tabs' scroll thumb held
+    void scroll_tabs_to(int pixels);
+    void scroll_tabs_by_bar(int y);  // the tabs scrolled so the thumb's middle sits at y
+    void show_tab();                 // the chosen tab scrolled into view
 
     ui::TextField address_;
     bool focused_ = false;
