@@ -50,7 +50,7 @@ FetchContent_MakeAvailable(doctest)
 if(MSVC)
     # Strict IEEE floating point (no contraction into fused multiply-adds), so the simulation
     # computes exactly what the Python version computes.
-    add_compile_options(/W4 /permissive- /fp:precise /fp:contract- /utf-8)
+    add_compile_options(/W4 /permissive- /fp:precise /fp:contract- /utf-8 /constexpr:steps4194304)  # room for the sense tables (SENSE_READINGS) past 589 inputs
 else()
     add_compile_options(-Wall -Wextra -ffp-contract=off)
 endif()
