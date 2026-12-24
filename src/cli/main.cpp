@@ -48,7 +48,7 @@ void usage() {
         "  --migration FILE            write, each season, whether animals moved ahead of the coming weather, and a summary\n"
         "  --export FILE               write every living Bitzkey at the end as JSON\n"
         "  --export-only SPECIES:N     with --export, only N grown land animals of that species (e.g. grazer:20)\n"
-        "  --load FILE                 carry on the world saved in FILE, by its own settings and rules, rather than start one\n"
+        "  --load FILE                 carry on the world saved in FILE, by its own settings and rules (--rule overrides them, but not USE_GPU), rather than start one\n"
         "  --save FILE                 save the whole world at the end, to load and carry on\n"
         "  --brain-report FILE         write the brain report at the end\n"
         "  --death-report FILE         write the death report, and the first thinking animal's brain inspected, at the end\n"
@@ -618,7 +618,15 @@ int main(int argc, char** argv) {
         std::unique_ptr<Simulation> made;
         if (load_path) {
             made = WorldFile::load(*load_path);
+            const rules::Values given = changes;  // --rule values, which the load just overwrote with the saved world's
             changes = rules::current();  // the saved world's rules, which changes later in the run build on
+            for (const auto& [key, value] : given) {
+                if (key != "USE_GPU") changes[key] = value;  // GPU use is fixed per world when it is made
+            }
+            if (changes != rules::current()) {
+                rules::apply(changes);
+                made->rules_changed();
+            }
             if (year_length_given) YEAR_LENGTH = settings.year_length;  // a loaded world's seasons, retimed
         } else {
             made = std::make_unique<Simulation>(settings);

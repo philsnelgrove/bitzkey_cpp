@@ -106,7 +106,7 @@ Options: `--width`, `--height`, `--population`, `--seed`, `--grass-density`, `--
 rule; repeat it for more), `--rule-at TURN:KEY=VALUE` (change one once the world reaches TURN, as
 the map's ADVANCED button does), `--deploy-at TURN:X,Y:FILE` (deploy the Bitzkeys
 exported in FILE at a cell once the world reaches TURN, as the catalog's DEPLOY does),
-`--load FILE` (carry on a saved world, by its own settings and rules), `--save FILE` (save the whole world at the end)
+`--load FILE` (carry on a saved world, by its own settings and rules; `--rule` values given with it override the saved ones, all but USE_GPU), `--save FILE` (save the whole world at the end)
 and `--rules` (list them, with their defaults and limits). `parity/trace.py` takes `--load` and `--save` too, so a world
 saved by one version can be traced on in both. Run
 with `--help` for details.
