@@ -33,6 +33,10 @@ How to read a Bitzkey world without help. Everything here comes from watching re
 
 From the machine the world runs on, `POST /probe/rules` with `{"rules": {"SURPRISE_JOY": 0}}` changes rules from the next turn, without pausing (on the server, `/api/probe/rules`, through ssh). `POST /probe/settings` takes `population_cap` (null for none), `mind_mutation` and `body_mutation`. World size, ocean and year length are fixed once a world is made. Requests that come through the public web site are refused.
 
+## Disasters
+
+Droughts, crevasses and tremors each come by chance about once in 20 years (`DROUGHT_YEARS`, `CREVASSE_YEARS`, `TREMOR_YEARS`; 0 for never), or when you ask: `POST /probe/disaster` with `{"kind": "drought", "share": 0.5}`, `{"kind": "crevasse", "x": 40, "y": 0, "length": 120}` or `{"kind": "tremor", "share": 0.3}`, leaving out whatever you want drawn. The Local Assistant can do the same with its change_bitzkey tool. A drought lasts a year: no grass grows, no seed sprouts, and the share of plants wither one by one through the year. A crevasse swallows all on it, can't be crossed (flyers aside), and fills over a year into a slow river whose banks grow grass as the sea's do. A tremor lasts a day: every crevasse and river closes at once, drowning or crushing all in it, and the share of trees fall through the day as wood and fruit. `GET /probe/disasters` shows what is happening and each one so far. Disasters kill and can't be undone; try them on a copy first (`bitzkey_cli --load FILE --probe PORT`).
+
 ## Judging your own changes
 
 - Change one rule at a time, and write down the turn. Each world keeps its own saved rules, so changing a default doesn't touch a running world.

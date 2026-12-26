@@ -2074,6 +2074,26 @@ void App::draw_ground(Canvas& canvas, const Board& board, const Rect& view, bool
             }
         }
     }
+    if (simulation_->rift_squares() > 0) {  // crevasses dark, bluer as they fill; rivers blue (see CREVASSE_YEARS)
+        for (int y = y0; y < y1; ++y) {
+            for (int x = x0; x < x1; ++x) {
+                if (!simulation_->rift_at(x, y)) continue;
+                const int left = static_cast<int>(py_round(rect.x + x * board.cell_width)), top = static_cast<int>(py_round(rect.y + y * board.cell_height));
+                const Rect cell{left, top, static_cast<int>(py_round(rect.x + (x + 1) * board.cell_width)) - left,
+                                static_cast<int>(py_round(rect.y + (y + 1) * board.cell_height)) - top};
+                if (simulation_->river_at(x, y)) {
+                    canvas.fill_rect(cell, Color{52, 110, 190, 235});
+                    continue;
+                }
+                const double water = simulation_->rift_water(x, y);
+                canvas.fill_rect(cell, Color{static_cast<std::uint8_t>(22 + 10 * water), static_cast<std::uint8_t>(16 + 50 * water),
+                                             static_cast<std::uint8_t>(12 + 120 * water), 245});
+                const int brim = std::max(1, std::min(cell.w, cell.h) / 4);  // the water rising within it
+                const int depth = static_cast<int>((cell.h - 2 * brim) * water);
+                if (depth > 0) canvas.fill_rect(Rect{cell.x + brim, cell.bottom() - brim - depth, cell.w - 2 * brim, depth}, Color{52, 110, 190, 200});
+            }
+        }
+    }
     if (lands_ && simulation_->land_patch() > 0) {  // each group's land in its colour, faintly; contested land striped in both
         const int patch = simulation_->land_patch();
         const auto cell_rect = [&](int x, int y) {
@@ -2279,6 +2299,7 @@ SDL_Surface* App::standing(int size) {
 }
 
 void App::draw_world(Canvas& canvas) {
+    hear_disasters();
     if (blind_) {  // neither map nor globe drawn, to spare the time it takes
         const Rect view = map_view(canvas).first;
         canvas.text_at(UI.font(Face::Sans, 15), "BLIND: the map isn't drawn", {116, 139, 124},
@@ -2869,6 +2890,32 @@ void App::footer_lines(Canvas& canvas, const std::string& text, int left, int wi
     }
     canvas.text(small, lines[0], color, left, height - UI(44));
     canvas.text(small, lines[1], color, left, height - UI(28));
+}
+
+}  // namespace bitzkey::ui
+
+namespace bitzkey::ui {
+
+void App::hear_disasters() {
+    if (!simulation_) return;
+    const auto& all = simulation_->disasters();
+    if (disasters_world_ != simulation_.get() || disasters_heard_ > all.size()) {
+        disasters_world_ = simulation_.get();
+        disasters_heard_ = all.size();
+        return;
+    }
+    bool rumble = false, rocks = false;
+    for (; disasters_heard_ < all.size(); ++disasters_heard_) {
+        const Simulation::Disaster& d = all[disasters_heard_];
+        if (d.kind == "tremor") {
+            rumble = true;
+            rocks = rocks || d.closed > 0;
+        } else if (d.kind == "crevasse") {
+            rocks = true;
+        }
+    }
+    if (rumble) quake_heard(RumbleSound);
+    if (rocks) quake_heard(RocksSound);
 }
 
 }  // namespace bitzkey::ui

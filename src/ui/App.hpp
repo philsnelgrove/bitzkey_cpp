@@ -165,6 +165,11 @@ private:
     // each square's Bitzkeys standing on it in rings, the largest in the middle, and close up, what lies there and
     // its rocks and scrub, all upright on the ground.
     void draw_globe(Canvas& canvas);
+    // A disaster begun since the last frame heard: a tremor rumbles, the land crashes as it opens or closes. One of a
+    // world just opened is not heard.
+    void hear_disasters();
+    const Simulation* disasters_world_ = nullptr;
+    std::size_t disasters_heard_ = 0;
     bool globe_event(const SDL_Event& event, const Rect& view);  // a right or middle drag turns it, the wheel zooms
     void pick_on_globe(int x, int y);  // a left click selects the Bitzkey there, or none
     void draw_view_buttons(Canvas& canvas);  // MAP and GLOBE, above the map

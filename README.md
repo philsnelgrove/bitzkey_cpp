@@ -233,6 +233,8 @@ It is off unless asked for. Start the app with `--probe PORT`, or put `{"port": 
 | `DELETE /probe/watch?ids=` | stop watching these, or all |
 | `GET /probe/rules` | every advanced rule: its value, group, label, hint and limits |
 | `GET /probe/settings` | the world's settings, the turns it keeps, its GPUs and its totals |
+| `GET /probe/disasters` | droughts, crevasses, rivers and tremors: whether a drought is on and when it ends, crevasse and river squares, the chance years, and each disaster begun (see `DROUGHT_YEARS`) |
+| `POST /probe/disaster` `{"kind": "drought"\|"crevasse"\|"tremor", ...}` | begins one now, from this machine only: `share` 0.1-0.9 of the plants (drought, tremor), `x`, `y`, `length` (crevasse: column, top row, rows); what is left out is drawn |
 | `GET /probe/climate` | each row: its temperature now, how its grass grows, and its grass |
 | `GET /probe/grass?map=1` | the grass row by row, and cell by cell if asked |
 | `GET /probe/cell?x=&y=` | one square: its grass, its Bitzkeys living and dead, its seeds |

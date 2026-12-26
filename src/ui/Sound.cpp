@@ -179,6 +179,71 @@ std::vector<float> call_sound(int call, int rate, int voice) {
     return samples;
 }
 
+std::vector<float> quake_sound(int sound, int rate) {
+    // A rumble: four seconds of deep noise, smoothed until only its lowest notes are left, under a 38 Hz tone that
+    // wavers, swelling in and dying away. Rocks: two and a half seconds of falling stone, cracks of noise, each
+    // smoothed by how large its stone is, dying away, thinning out as the fall ends, over a low thud.
+    if (sound < 0 || sound >= QUAKE_SOUNDS) return {};
+    const double length = sound == RumbleSound ? 4.0 : 2.5;
+    const int count = static_cast<int>(length * rate);
+    std::vector<float> samples(static_cast<std::size_t>(count));
+    std::uint32_t noise = 0x7F4A7C15u + static_cast<std::uint32_t>(sound);
+    const auto hiss = [&] {
+        noise = noise * 1664525u + 1013904223u;
+        return static_cast<double>(noise >> 8) / (1u << 24) * 2 - 1;
+    };
+    double low = 0.0, lower = 0.0, phase = 0.0;
+    struct Crack { int start; double size; };
+    std::vector<Crack> cracks;
+    if (sound == RocksSound) {
+        for (double time = 0.0; time < length - 0.3;) {
+            cracks.push_back({static_cast<int>(time * rate), 0.3 + 0.7 * std::abs(hiss())});
+            time += 0.01 + 0.12 * std::abs(hiss()) * (0.4 + time / length);  // thinning out
+        }
+    }
+    double peak = 0.0;
+    for (int index = 0; index < count; ++index) {
+        const double time = static_cast<double>(index) / rate, share = time / length;
+        double value = 0.0;
+        if (sound == RumbleSound) {
+            low += (hiss() - low) * (60.0 / rate);  // two smoothings: only the lowest notes are left
+            lower += (low - lower) * (90.0 / rate);
+            phase += 2 * std::numbers::pi * 38.0 * (1 + 0.08 * std::sin(2 * std::numbers::pi * 0.7 * time)) / rate;
+            const double swell = std::min(1.0, time / 0.8) * std::pow(1 - share, 1.5) * (0.75 + 0.25 * std::sin(2 * std::numbers::pi * 2.3 * time));
+            value = swell * (40 * lower + 0.35 * std::sin(phase));
+        } else {
+            const double grit = hiss();
+            for (const Crack& crack : cracks) {
+                if (index < crack.start) break;
+                const double since = static_cast<double>(index - crack.start) / rate;
+                if (since > 0.25) continue;
+                value += crack.size * std::exp(-since / (0.01 + 0.04 * crack.size)) * grit;
+            }
+            low += (value - low) * (2500.0 / rate);  // rock, not hiss
+            phase += 2 * std::numbers::pi * 55.0 / rate;
+            value = low + 0.5 * std::exp(-time / 0.4) * std::sin(phase) * std::min(1.0, time / 0.01);
+        }
+        const double fade = std::min({1.0, time / 0.01, (length - time) / 0.05});
+        samples[static_cast<std::size_t>(index)] = static_cast<float>(value * std::max(0.0, fade));
+        peak = std::max(peak, std::abs(value));
+    }
+    if (peak > 0) {
+        for (float& sample : samples) sample = static_cast<float>(sample * 0.7 / peak);  // loud, but never clipped
+    }
+    return samples;
+}
+
+namespace {
+std::array<std::vector<float>, QUAKE_SOUNDS> quakes;
+}
+
+void quake_heard(int sound) {
+    if (!device || sound < 0 || sound >= QUAKE_SOUNDS) return;
+    SDL_LockAudioDevice(device);
+    voices.push_back({&quakes[static_cast<std::size_t>(sound)]});
+    SDL_UnlockAudioDevice(device);
+}
+
 void start_sounds() {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return;
     SDL_AudioSpec wanted{};
@@ -190,6 +255,7 @@ void start_sounds() {
     device = SDL_OpenAudioDevice(nullptr, 0, &wanted, nullptr, 0);
     if (!device) return;
     click = click_sound(RATE);
+    for (int sound = 0; sound < QUAKE_SOUNDS; ++sound) quakes[static_cast<std::size_t>(sound)] = quake_sound(sound, RATE);
     for (int voice = 0; voice < CALL_VOICES; ++voice) {
         for (int call = 0; call < CALL_OPTIONS; ++call) {
             calls[static_cast<std::size_t>(voice)][static_cast<std::size_t>(call)] = call_sound(call, RATE, voice);

@@ -51,4 +51,11 @@ void calls_heard(std::span<const HeardCall> calls);
 // A call's sound, as samples at a rate, at full loudness; none for silence. For the tests.
 std::vector<float> call_sound(int call, int rate, int voice = PlainVoice);
 
+// The disasters' sounds (see DROUGHT_YEARS), heard wherever the view is: a tremor's low rumble, and the crash of rocks
+// as a crevasse opens or the land closes.
+enum QuakeSound { RumbleSound, RocksSound, QUAKE_SOUNDS };
+void quake_heard(int sound);
+// Its samples at a rate, for the tests.
+std::vector<float> quake_sound(int sound, int rate);
+
 }  // namespace bitzkey::ui
