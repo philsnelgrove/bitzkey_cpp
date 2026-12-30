@@ -91,6 +91,7 @@ add_library(bitzkey_net STATIC
     src/net/Probe.cpp
     src/net/ProbeServer.cpp
     src/net/Worker.cpp
+    src/net/WorldEvents.cpp
 )
 target_link_libraries(bitzkey_net PUBLIC bitzkey_core httplib::httplib)
 

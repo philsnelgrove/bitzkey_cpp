@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
@@ -166,6 +168,87 @@ TEST_CASE("the probe served on a port answers between the world's turns, and not
     CHECK(got->status == 200);
     CHECK(Json::parse(got->body)["alive"]["grazer"] == 1);
     server.detach();
+}
+
+TEST_CASE("the probe tells what happens as it happens, once each, and nothing unless asked") {
+    const auto file = std::filesystem::temp_directory_path() / "bitzkey-test-world-events.jsonl";
+    auto old = file;
+    old += ".old";
+    std::filesystem::remove(file);
+    std::filesystem::remove(old);
+    const auto lines = [&file] {
+        std::vector<Json> found;
+        std::ifstream in(file);
+        for (std::string line; std::getline(in, line);) found.push_back(Json::parse(line));
+        return found;
+    };
+    const int length = YEAR_LENGTH;
+    net::ProbeServer server(49733);
+    {
+        Simulation world = empty_world();
+        YEAR_LENGTH = 40;
+        world.add_agent(encode_dna(Species::Grazer), 10, 10);
+        server.attach(world);
+        world.advance();
+        server.detach();
+        CHECK(!std::filesystem::exists(file));  // not asked to
+
+        server.tell(file);
+        world.note_first("fire", Species::Grazer, 7);  // before it opened: part of its diary, not news
+        server.attach(world);
+        REQUIRE(lines().size() == 1);
+        CHECK(lines()[0]["event"] == "opened");
+        CHECK(lines()[0]["diary"].size() == world.diary().size());
+        CHECK(lines()[0]["state"]["alive"]["grazer"].get<int>() == 1);
+        CHECK(lines()[0]["deaths"].contains("grazer"));
+
+        world.note_first("shelter", Species::Predator, 9, "hide");
+        world.note_first("shelter", Species::Predator, 11, "hide");  // no first
+        world.advance();
+        int seen = 0;
+        for (const Json& line : lines()) {
+            if (line["event"] != "first" || line["first"]["event"] != "shelter") continue;
+            ++seen;
+            CHECK(line["first"]["species"] == "predator");
+            CHECK(line["first"]["craft"] == "hide");
+            CHECK(line["first"]["who"] == 9);
+        }
+        CHECK(seen == 1);
+        const int from = world.turn();
+        for (int turn = 0; turn < 45 && world.end_reason() == EndReason::None; ++turn) world.advance();
+        int turned = 0, years = 0;
+        for (const Json& line : lines()) {
+            if (line["event"] != "season") continue;
+            ++turned;
+            years += line.contains("year_ended") ? 1 : 0;
+            CHECK(line["turn"] == line["state"]["turn"]);
+        }
+        const auto quarters = [](int turn) { return 4 * (year(turn) - 1) + season(turn); };
+        CHECK(turned == quarters(world.turn()) - quarters(from));
+        CHECK(years == year(world.turn()) - year(from));
+        CHECK(turned > 0);
+        server.detach();
+        server.detach();  // told once
+        const auto all = lines();
+        CHECK(all.back()["event"] == "closed");
+        CHECK(all[all.size() - 2]["event"] != "closed");
+        for (std::size_t index = 0; index < all.size(); ++index) {
+            CHECK(all[index]["n"] == static_cast<int>(index) + 1);
+            CHECK(all[index]["run"] == all[0]["run"]);
+        }
+        const auto size = all.size();
+        world.advance();
+        CHECK(lines().size() == size);  // let go: no longer told of
+
+        std::ofstream(file, std::ios::app) << std::string(net::WorldEvents::LARGEST, ' ') << "\n";
+        server.attach(world);
+        CHECK(std::filesystem::exists(old));
+        CHECK(lines().size() == 1);
+        server.detach();
+    }
+    YEAR_LENGTH = length;
+    std::filesystem::remove(file);
+    std::filesystem::remove(old);
 }
 
 TEST_CASE("the probe changes rules and settings for those on the machine, between turns") {

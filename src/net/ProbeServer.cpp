@@ -22,12 +22,22 @@ ProbeServer::~ProbeServer() {
 }
 
 void ProbeServer::attach(Simulation& world) {
-    world.on_turn = [this](const Simulation& turned) { probe_.after_turn(turned); };
+    world.on_turn = [this, &world](const Simulation& turned) {
+        probe_.after_turn(turned);
+        if (events_) events_->turned(world);
+    };
+    world_ = &world;
+    if (events_) events_->opened(world);
     std::lock_guard lock(mutex_);
     attached_ = true;
 }
 
 void ProbeServer::detach() {
+    if (world_) {
+        world_->on_turn = nullptr;
+        if (events_) events_->closed(*world_);
+        world_ = nullptr;
+    }
     std::deque<std::shared_ptr<Task>> left;
     {
         std::lock_guard lock(mutex_);

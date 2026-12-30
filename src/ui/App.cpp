@@ -284,6 +284,7 @@ double reticle_pulse() {
 }
 
 void App::new_world() {
+    if (probe_) probe_->detach();  // from the world before, if there was one
     simulation_ = std::make_unique<Simulation>(settings_);
     pool_.adopt(*simulation_);  // its brains shared with the workers, if any are listed
     if (probe_) probe_->attach(*simulation_);
@@ -594,6 +595,7 @@ void App::leave(Dialog dialog) {
     draw(canvas);
     window_.present();
     SDL_PumpEvents();
+    if (probe_) probe_->detach();
     simulation_.reset();
 }
 

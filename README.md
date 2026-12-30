@@ -219,7 +219,9 @@ The world is let go, and the app shows only a gray worker screen. That screen gi
 
 The probe lets a program, or an assistant, read anything about the world while it runs: any Bitzkey and its brain, the herds, the turn-by-turn tracks of the Bitzkeys it is asked to watch, and the rules, climate, grass, bodies, seeds, deaths, history and reports. It only reads the world, never changes it, and answers between turns, so it never slows a turn part way.
 
-It is off unless asked for. Start the app with `--probe PORT`, or put `{"port": 49200}` in `probe.json` in the Bitzkey folder in Documents (beside `settings.json`). It listens on that port of this computer only (127.0.0.1), and answers JSON:
+It is off unless asked for. Start the app with `--probe PORT`, or put `{"port": 49200}` in `probe.json` in the Bitzkey folder in Documents (beside `settings.json`). While it is on, the app also writes what happens to `world-events.jsonl` in the same folder, a line of JSON each, so that a program can wait to be told instead of asking again and again: a world `opened` (with its whole diary), a `first` in its diary, a `season` that turned (and the year that ended with it), and the world `closed`. A file over 2 MB is set aside as `world-events.jsonl.old` when the next world opens.
+
+The probe listens on that port of this computer only (127.0.0.1), and answers JSON:
 
 | Route | What it shows |
 |---|---|

@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
         if (const auto port = options.probe ? options.probe : net::ProbeServer::configured(data_dir() / "probe.json")) {
             try {
                 probe = std::make_unique<net::ProbeServer>(*port);
+                probe->tell(data_dir() / "world-events.jsonl");
             } catch (const std::exception& error) {
                 SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Bitzkey", error.what(), nullptr);
             }

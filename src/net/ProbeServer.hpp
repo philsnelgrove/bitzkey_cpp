@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "net/Probe.hpp"
+#include "net/WorldEvents.hpp"
 
 namespace httplib {
 class Server;
@@ -30,10 +31,12 @@ public:
 
     int port() const { return port_; }
     Probe& probe() { return probe_; }
+    // From now on, write what happens in the worlds attached to `file`, as it happens (see WorldEvents).
+    void tell(const std::filesystem::path& file) { events_ = std::make_unique<WorldEvents>(file, probe_); }
 
     // On the world's thread. While a world is attached, looks wait for it to serve them; without one, they fail at once.
     void attach(Simulation& world);  // watched tracks follow this world's turns
-    void detach();
+    void detach();                   // before the world attached is destroyed
     void serve(Simulation& world);   // between turns: answer the looks waiting
 
     // The port asked for in `file` ({"port": N}), if any: the probe is off without one.
@@ -45,6 +48,8 @@ private:
 
     int port_;
     Probe probe_;
+    std::unique_ptr<WorldEvents> events_;
+    Simulation* world_ = nullptr;  // the one attached
     std::unique_ptr<httplib::Server> server_;
     std::thread thread_;
     std::mutex mutex_;

@@ -62,7 +62,8 @@ void usage() {
         "  --digest                    print a number for the whole world beside each report, to compare two runs\n"
         "  --tiles-one-by-one          act the map's tiles one at a time (the same world, slower: a check)\n"
         "  --guard                     count what acting animals touch beyond their tiles' reach (a check)\n"
-        "  --probe PORT                serve the probe on 127.0.0.1:PORT while it runs, as the app does\n";
+        "  --probe PORT                serve the probe on 127.0.0.1:PORT while it runs, as the app does\n"
+        "  --events FILE               with --probe: write what happens to FILE as it happens, as the app does\n";
 }
 
 // Every rule, one line each, as the Python version lists them:
@@ -491,6 +492,7 @@ int main(int argc, char** argv) {
     int export_species = -1, export_count = 0;  // --export-only
     bool profile = false, year_length_given = false, digest = false;
     std::optional<int> probe_port;
+    std::optional<std::string> events_path;  // with --probe: what happens, written down as it does
     std::optional<std::string> trace_path, migration_path, export_path, report_path, diagnose_path, deaths_path, load_path, save_path;
     rules::Values changes;
     std::map<int, rules::Values> later;  // rules changed once the world reaches a turn, by turn
@@ -564,6 +566,7 @@ int main(int argc, char** argv) {
             else if (flag == "--load") load_path = value;
             else if (flag == "--save") save_path = value;
             else if (flag == "--probe") probe_port = std::stoi(value);
+            else if (flag == "--events") events_path = value;
             else if (flag == "--brain-report") report_path = value;
             else if (flag == "--death-report") deaths_path = value;
             else if (flag == "--rule" || flag == "--rule-at") {
@@ -654,6 +657,7 @@ int main(int argc, char** argv) {
         std::optional<net::ProbeServer> probe;  // looks and changes answered between turns
         if (probe_port) {
             probe.emplace(*probe_port);
+            if (events_path) probe->tell(*events_path);
             probe->attach(world);
         }
         for (int step = 1; step <= turns; ++step) {
