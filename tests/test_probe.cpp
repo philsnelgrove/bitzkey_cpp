@@ -170,6 +170,50 @@ TEST_CASE("the probe served on a port answers between the world's turns, and not
     server.detach();
 }
 
+TEST_CASE("a web page can neither read the world through the probe nor change it") {
+    net::ProbeServer server(49734);
+    httplib::Client client("127.0.0.1", server.port());
+    Simulation world = empty_world();
+    server.attach(world);
+    const double joy = SURPRISE_JOY;
+    std::atomic<bool> done{false};
+    std::thread turning([&] { while (!done) server.serve(world); });
+    const std::string change = R"({"rules": {"SURPRISE_JOY": 0.5}})";
+    for (const httplib::Headers& page : {httplib::Headers{{"Origin", "https://example.com"}}, httplib::Headers{{"Origin", "null"}},
+                                         httplib::Headers{{"Origin", "http://127.0.0.1.example.com"}}, httplib::Headers{{"Sec-Fetch-Site", "cross-site"}},
+                                         httplib::Headers{{"Host", "example.com:49734"}}}) {
+        const auto set = client.Post("/probe/rules", page, change, "text/plain");
+        const auto look = client.Get("/probe/state", page);
+        CHECK(!(set && set->status != 403));  // refused, or cut off before the answer was read, its body unread
+        CHECK((look && look->status == 403));
+    }
+    {  // a whole request hidden in the body of a page's own, sent after its head
+        httplib::Client page("127.0.0.1", server.port());
+        page.set_keep_alive(true);
+        const std::string hidden = "POST /probe/rules HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+                                   std::to_string(change.size()) + "\r\n\r\n" + change;
+        bool sent = false;
+        page.Post("/probe/rules", httplib::Headers{{"Origin", "https://example.com"}}, hidden.size(),
+                  [&](std::size_t, std::size_t, httplib::DataSink& sink) {
+                      std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the head is dealt with by now
+                      sent = true;
+                      return sink.write(hidden.data(), hidden.size());
+                  }, "text/plain");
+        CHECK(sent);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+    CHECK(SURPRISE_JOY == joy);
+    const auto local = client.Get("/probe/state", httplib::Headers{{"Origin", "http://localhost:8765"}});
+    CHECK((local && local->status == 200));
+    const auto program = client.Post("/probe/rules", change, "application/json");
+    CHECK((program && program->status == 200));
+    CHECK(SURPRISE_JOY == 0.5);
+    done = true;
+    turning.join();
+    server.detach();
+    SURPRISE_JOY = joy;
+}
+
 TEST_CASE("the probe tells what happens as it happens, once each, and nothing unless asked") {
     const auto file = std::filesystem::temp_directory_path() / "bitzkey-test-world-events.jsonl";
     auto old = file;
